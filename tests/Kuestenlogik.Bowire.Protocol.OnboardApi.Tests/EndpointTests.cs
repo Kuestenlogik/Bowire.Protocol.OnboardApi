@@ -1,0 +1,211 @@
+// Copyright 2026 Küstenlogik
+// SPDX-License-Identifier: Apache-2.0
+
+using System.Text.Json;
+using Kuestenlogik.Bowire.Protocol.OnboardApi.Configuration;
+using Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime;
+
+namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Tests;
+
+/// <summary>
+/// An endpoint is one created client or service of the runtime; what reaches
+/// its callbacks fans out to every subscriber of that message.
+/// </summary>
+public sealed class EndpointTests : IAsyncDisposable
+{
+    private readonly OnboardApiEndpoints _endpoints = new(CatalogueTests.FakeCatalogue());
+    private readonly string _name = Guid.NewGuid().ToString("N");
+
+    public ValueTask DisposeAsync() => _endpoints.DisposeAsync();
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private OnboardApiConnection Lab(string connection = "lab", int domain = 7)
+        => new(connection, domain, AllowSend: true, TrustedNetwork: false,
+            [
+                new OnboardApiEndpointConfig("FakeStick", _name, OnboardApiRole.Service),
+                new OnboardApiEndpointConfig("FakeStick", _name, OnboardApiRole.Client),
+            ]);
+
+    private OnboardApiEndpoint Endpoint(OnboardApiConnection connection, OnboardApiRole role)
+        => _endpoints.Get(connection, connection.Endpoints.Single(e => e.Role == role));
+
+    private static object?[] Axis(int index, double value)
+        => OnboardApiMessageCodec.ToArguments(
+            CatalogueTests.FakeCatalogue().Single(i => i.Name == "FakeStick").Messages.Single(m => m.Name == "ReportAxis"),
+            string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $$"""{ "Axis": { "KeyAxisIndex": {{index}}, "Value": {{value}} } }"""));
+
+    /// <summary>Waits until a subscription is registered before the send it must see.</summary>
+    private static async Task<Primed> Subscribed(OnboardApiEndpoint endpoint, string message)
+    {
+        var before = endpoint.SubscriberCount(message);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var e = endpoint.Subscribe(message, cts.Token).GetAsyncEnumerator(cts.Token);
+        var primed = new Primed(e, cts);
+        await endpoint.SubscriberCountReached(message, before + 1).WaitAsync(Ct);
+        return primed;
+    }
+
+    [Fact]
+    public async Task Subscribe_ReceivesWhatTheOtherRoleSends()
+    {
+        var lab = Lab();
+        var client = Endpoint(lab, OnboardApiRole.Client);
+        var service = Endpoint(lab, OnboardApiRole.Service);
+        await using var frames = await Subscribed(client, "ReportAxis");
+
+        await service.SendAsync("ReportAxis", Axis(1, 0.25));
+
+        Assert.True(await frames.MoveNextAsync());
+        using var doc = JsonDocument.Parse(frames.Current);
+        Assert.Equal(0.25, doc.RootElement.GetProperty("Axis").GetProperty("Value").GetDouble());
+    }
+
+    [Fact]
+    public async Task Subscribe_TwoSubscribers_BothReceive()
+    {
+        var lab = Lab();
+        var client = Endpoint(lab, OnboardApiRole.Client);
+        await using var a = await Subscribed(client, "ReportAxis");
+        await using var b = await Subscribed(client, "ReportAxis");
+
+        await Endpoint(lab, OnboardApiRole.Service).SendAsync("ReportAxis", Axis(0, 1));
+
+        Assert.True(await a.MoveNextAsync());
+        Assert.True(await b.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task Subscribe_ASubscriberThatLeaves_DoesNotStopTheOthers()
+    {
+        var lab = Lab();
+        var client = Endpoint(lab, OnboardApiRole.Client);
+        await using var stays = await Subscribed(client, "ReportAxis");
+        using (var leaving = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            var gone = client.Subscribe("ReportAxis", leaving.Token).GetAsyncEnumerator(leaving.Token);
+            var pending = gone.MoveNextAsync().AsTask();
+            await client.SubscriberCountReached("ReportAxis", 2).WaitAsync(Ct);
+            await leaving.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            await gone.DisposeAsync();
+        }
+
+        await Endpoint(lab, OnboardApiRole.Service).SendAsync("ReportAxis", Axis(3, 0.5));
+
+        Assert.True(await stays.MoveNextAsync());
+        Assert.Equal(1, client.SubscriberCount("ReportAxis"));
+    }
+
+    // Review Focus 4: callbacks arrive on runtime threads while subscribers
+    // come and go; nothing deadlocks, no exception goes unobserved, and the
+    // next subscriber still gets messages.
+    [Fact]
+    public async Task Callbacks_OnRuntimeThreads_WhileSubscribersComeAndGo_NoUnobservedException()
+    {
+        var unobserved = 0;
+        void Count(object? s, UnobservedTaskExceptionEventArgs e) => Interlocked.Increment(ref unobserved);
+        TaskScheduler.UnobservedTaskException += Count;
+        try
+        {
+            var lab = Lab();
+            var client = Endpoint(lab, OnboardApiRole.Client);
+            var service = Endpoint(lab, OnboardApiRole.Service);
+            var churn = Task.Run(async () =>
+            {
+                for (var i = 0; i < 200; i++)
+                {
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+                    var e = client.Subscribe("ReportAxis", cts.Token).GetAsyncEnumerator(cts.Token);
+                    var next = e.MoveNextAsync().AsTask();
+                    await cts.CancelAsync();
+                    try { await next; } catch (OperationCanceledException) { }
+                    await e.DisposeAsync();
+                }
+            }, Ct);
+            for (var i = 0; i < 1000; i++) await service.SendAsync("ReportAxis", Axis(i % 4, 0.1));
+            await churn;
+
+            await using var last = await Subscribed(client, "ReportAxis");
+            await service.SendAsync("ReportAxis", Axis(0, 0.9));
+            Assert.True(await last.MoveNextAsync());
+        }
+        finally
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            TaskScheduler.UnobservedTaskException -= Count;
+        }
+        Assert.Equal(0, unobserved);
+    }
+
+    // Review Focus 5: two connections to different domains stay apart.
+    [Fact]
+    public async Task TwoConnections_DifferentDomains_StaySeparate()
+    {
+        var a = Lab("a", 7);
+        var b = Lab("b", 8);
+        var bClient = Endpoint(b, OnboardApiRole.Client);
+        await using var bFrames = await Subscribed(bClient, "ReportAxis");
+        await using var aFrames = await Subscribed(Endpoint(a, OnboardApiRole.Client), "ReportAxis");
+
+        await Endpoint(a, OnboardApiRole.Service).SendAsync("ReportAxis", Axis(1, 0.1));
+        Assert.True(await aFrames.MoveNextAsync());
+        await Endpoint(b, OnboardApiRole.Service).SendAsync("ReportAxis", Axis(2, 0.2));
+
+        Assert.True(await bFrames.MoveNextAsync());
+        using var doc = JsonDocument.Parse(bFrames.Current);
+        Assert.Equal(2, doc.RootElement.GetProperty("Axis").GetProperty("KeyAxisIndex").GetInt32());
+        Assert.NotSame(Endpoint(a, OnboardApiRole.Client), bClient);
+    }
+
+    [Fact]
+    public void Get_TheSameEndpointTwice_IsOneEndpoint()
+    {
+        var lab = Lab();
+
+        Assert.Same(Endpoint(lab, OnboardApiRole.Client), Endpoint(lab, OnboardApiRole.Client));
+    }
+
+    /// <summary>
+    /// A subscription whose first read is started at once (so the subscriber
+    /// is registered before the send), and which is cancelled before it is
+    /// disposed, as an async iterator with a read in flight must be.
+    /// </summary>
+    private sealed class Primed : IAsyncEnumerator<string>
+    {
+        private readonly IAsyncEnumerator<string> _inner;
+        private readonly CancellationTokenSource _cts;
+        private Task<bool>? _first;
+        private Task<bool>? _pending;
+
+        public Primed(IAsyncEnumerator<string> inner, CancellationTokenSource cts)
+        {
+            _inner = inner;
+            _cts = cts;
+            _first = inner.MoveNextAsync().AsTask();
+            _pending = _first;
+        }
+
+        public string Current => _inner.Current;
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            var first = Interlocked.Exchange(ref _first, null);
+            _pending = first ?? _inner.MoveNextAsync().AsTask();
+            return new ValueTask<bool>(_pending);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _cts.CancelAsync();
+            if (_pending is { IsCompleted: false } pending)
+            {
+                try { await pending; } catch (OperationCanceledException) { }
+            }
+            await _inner.DisposeAsync();
+            _cts.Dispose();
+        }
+    }
+}
