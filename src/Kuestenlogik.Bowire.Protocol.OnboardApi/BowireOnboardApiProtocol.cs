@@ -126,7 +126,11 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BowireSecurityCheckResult>> RunSecurityChecksAsync(BowireSecurityCheckContext context, CancellationToken ct)
-        => Task.FromResult<IReadOnlyList<BowireSecurityCheckResult>>([]);
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var connection = ConnectionFor(context.Target);
+        return Task.FromResult(connection is null ? [] : OnboardApiSecurityChecks.For(connection));
+    }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
