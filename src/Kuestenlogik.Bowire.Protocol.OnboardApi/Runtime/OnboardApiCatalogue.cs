@@ -171,8 +171,9 @@ internal static class OnboardApiCatalogue
 
     private static BowireFieldInfo Field(string name, int number, Type type, int depth)
     {
-        var element = type.IsArray ? type.GetElementType()! : type;
-        var repeated = type.IsArray;
+        var listed = ElementType(type);
+        var element = listed ?? type;
+        var repeated = listed is not null;
         if (Scalar(element) is { } scalar)
             return new BowireFieldInfo(name, number, scalar, repeated ? "repeated" : "optional", false, repeated, null, null);
         if (element.IsEnum)
@@ -190,6 +191,19 @@ internal static class OnboardApiCatalogue
                 .ToList();
         var message = new BowireMessageInfo(element.Name, element.FullName ?? element.Name, fields) { Truncated = depth >= MaxDepth };
         return new BowireFieldInfo(name, number, "message", repeated ? "repeated" : "optional", false, repeated, message, null);
+    }
+
+    /// <summary>
+    /// The element type of an array or of a list class (the runtime's lists
+    /// implement <see cref="IList{T}"/>), or <c>null</c> for anything else.
+    /// </summary>
+    private static Type? ElementType(Type type)
+    {
+        if (type.IsArray) return type.GetElementType();
+        if (type == typeof(string)) return null;
+        return type.GetInterfaces()
+            .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IList<>))?
+            .GetGenericArguments()[0];
     }
 
     private static string? Scalar(Type type) => Type.GetTypeCode(Nullable.GetUnderlyingType(type) ?? type) switch

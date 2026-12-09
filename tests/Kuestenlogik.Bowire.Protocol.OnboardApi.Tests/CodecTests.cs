@@ -71,4 +71,19 @@ public sealed class CodecTests
         Assert.Equal(3, doc.RootElement.GetProperty("Level").GetProperty("Level").GetInt32());
         Assert.True(doc.RootElement.GetProperty("IsRemoved").GetBoolean());
     }
+
+    // The runtime's lists are classes implementing IList<T>, not arrays.
+    [Fact]
+    public void RoundTrip_NotifyAxisRotations_FillsTheRuntimesListTypes()
+    {
+        var message = Message("FakeMount", "NotifyAxisRotations");
+        var args = OnboardApiMessageCodec.ToArguments(message,
+            """{ "InputSourceClientId": "bowire", "AxisRotations": [ { "AxisId": "Yaw", "Angle": [ 10.5 ] } ] }""");
+
+        Assert.Equal("M_FakeChain_AxisRotationListType", args[1]!.GetType().Name);
+        using var doc = JsonDocument.Parse(OnboardApiMessageCodec.ToJson(message, args));
+        var rotation = doc.RootElement.GetProperty("AxisRotations")[0];
+        Assert.Equal("Yaw", rotation.GetProperty("AxisId").GetString());
+        Assert.Equal(10.5, rotation.GetProperty("Angle")[0].GetDouble());
+    }
 }

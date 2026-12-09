@@ -130,4 +130,21 @@ public sealed class CatalogueTests
         Assert.NotNull(notify.Send);
         Assert.NotNull(notify.Callback);
     }
+
+    // A list class of the runtime is a repeated field of its element type,
+    // never a message with Count and Capacity.
+    [Fact]
+    public void ToServices_TheRuntimesListTypes_AreRepeatedFields()
+    {
+        var connection = new OnboardApiConnection("lab", 1, true, false, [new OnboardApiEndpointConfig("FakeMount", "m", OnboardApiRole.Client)]);
+        var notify = OnboardApiCatalogue.ToServices(FakeCatalogue(), connection).Single().Methods.Single(m => m.Name == "NotifyAxisRotations");
+
+        var rotations = notify.InputType.Fields.Single(f => f.Name == "AxisRotations");
+        Assert.True(rotations.IsRepeated);
+        Assert.Equal("message", rotations.Type);
+        Assert.Equal(["AxisId", "Angle"], rotations.MessageType!.Fields.Select(f => f.Name));
+        var angle = rotations.MessageType.Fields.Single(f => f.Name == "Angle");
+        Assert.True(angle.IsRepeated);
+        Assert.Equal("double", angle.Type);
+    }
 }

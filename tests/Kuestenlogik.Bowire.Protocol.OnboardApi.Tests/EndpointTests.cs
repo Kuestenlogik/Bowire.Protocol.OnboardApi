@@ -181,11 +181,13 @@ public sealed class EndpointTests : IAsyncDisposable
             ]);
         await using var frames = await Subscribed(Endpoint(mount, OnboardApiRole.Service), "NotifyAxisRotations");
 
-        await Endpoint(mount, OnboardApiRole.Client).SendAsync("NotifyAxisRotations", [new[] { 1.5, -2.0 }]);
+        var client = Endpoint(mount, OnboardApiRole.Client);
+        await client.SendAsync("NotifyAxisRotations", OnboardApiMessageCodec.ToArguments(client.Sendable("NotifyAxisRotations")!,
+            """{ "InputSourceClientId": "bowire", "AxisRotations": [ { "AxisId": "Yaw", "Angle": [ -2.0 ] } ] }"""));
 
         Assert.True(await frames.MoveNextAsync());
         using var doc = JsonDocument.Parse(frames.Current);
-        Assert.Equal(-2.0, doc.RootElement.GetProperty("Angles")[1].GetDouble());
+        Assert.Equal(-2.0, doc.RootElement.GetProperty("AxisRotations")[0].GetProperty("Angle")[0].GetDouble());
     }
 
     /// <summary>
