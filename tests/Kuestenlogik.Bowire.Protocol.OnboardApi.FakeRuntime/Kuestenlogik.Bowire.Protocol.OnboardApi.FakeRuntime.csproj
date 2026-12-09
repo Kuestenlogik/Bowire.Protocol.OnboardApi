@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A stand-in for the user's onboardapi runtime, written from the shape the
+       official .NET documentation shows (M_<If>_Service / _Client.create,
+       send(), callbacks as overrides). Nothing in it comes from the real
+       package. It carries the real assembly name and namespace so the plugin
+       loads it the way it loads the runtime. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>onboardapidotnet</AssemblyName>
+    <RootNamespace>onboardapidotnet</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The names follow the documented generated API (M_<If>_<Type>,
+         lower-case create/send), not .NET naming rules, so the analyzers'
+         naming and design rules cannot be met here. Limited to this project. -->
+    <RunAnalyzers>false</RunAnalyzers>
+  </PropertyGroup>
+
+</Project>

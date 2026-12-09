@@ -3,6 +3,7 @@
     <Project Path="src/Kuestenlogik.Bowire.Protocol.OnboardApi/Kuestenlogik.Bowire.Protocol.OnboardApi.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime/Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime.csproj" />
     <Project Path="tests/Kuestenlogik.Bowire.Protocol.OnboardApi.Tests/Kuestenlogik.Bowire.Protocol.OnboardApi.Tests.csproj" />
   </Folder>
 </Solution>

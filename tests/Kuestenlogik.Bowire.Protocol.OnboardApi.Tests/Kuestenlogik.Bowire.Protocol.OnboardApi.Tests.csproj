@@ -17,6 +17,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Kuestenlogik.Bowire.Protocol.OnboardApi\Kuestenlogik.Bowire.Protocol.OnboardApi.csproj" />
+    <ProjectReference Include="..\Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime\Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime.csproj" />
   </ItemGroup>
+
+  <!-- The fake runtime also lies in the output as a package folder, the way a
+       user's extracted onboardapidotnet package does, for the loader. -->
+  <Target Name="LayOutFakeRuntime" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetDir)onboardapidotnet.dll" DestinationFolder="$(TargetDir)fake-runtime/lib/netstandard2.1/" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>
