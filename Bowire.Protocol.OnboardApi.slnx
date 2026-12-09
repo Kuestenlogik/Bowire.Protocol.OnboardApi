@@ -5,5 +5,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime/Kuestenlogik.Bowire.Protocol.OnboardApi.FakeRuntime.csproj" />
     <Project Path="tests/Kuestenlogik.Bowire.Protocol.OnboardApi.Tests/Kuestenlogik.Bowire.Protocol.OnboardApi.Tests.csproj" />
+    <Project Path="tests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests.csproj" />
   </Folder>
 </Solution>

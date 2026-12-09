@@ -1,0 +1,6 @@
+{
+  "TwinTests": {
+    "DeadlineSeconds": 20,
+    "FramesToWatchWithoutReports": 60
+  }
+}

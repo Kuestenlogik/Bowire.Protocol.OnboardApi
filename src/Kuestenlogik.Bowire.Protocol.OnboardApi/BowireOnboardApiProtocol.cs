@@ -45,6 +45,9 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     /// <inheritdoc />
     public bool InvokeNeedsDiscovery => false;
 
+    /// <summary>The loaded runtime, or <c>null</c>.</summary>
+    internal System.Reflection.Assembly? RuntimeAssembly { get; private set; }
+
     /// <summary>What keeps the plugin from offering anything, or <c>null</c> when it is ready.</summary>
     public string? Status { get; private set; }
 
@@ -71,6 +74,7 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
                 return;
             }
             _endpoints = new OnboardApiEndpoints(OnboardApiCatalogue.Read(runtime.Assembly));
+            RuntimeAssembly = runtime.Assembly;
             Status = null;
             LogRuntimeLoaded(_logger, runtime.Version, runtime.Folder);
         }

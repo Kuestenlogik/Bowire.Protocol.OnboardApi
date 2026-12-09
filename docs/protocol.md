@@ -1,0 +1,76 @@
+# The onboardapi protocol plugin
+
+The plugin puts the interfaces of an onboardapi DDS domain into the Bowire workbench. It runs on **your own copy** of the onboardapi .NET runtime; see the README's licensing section.
+
+## Configuration
+
+Everything comes from configuration under `Bowire:Plugins:OnboardApi` (an `appsettings.json`, environment variables such as `Bowire__Plugins__OnboardApi__RuntimePath`, or any other configuration source of the host).
+
+| Key | Meaning |
+|---|---|
+| `RuntimePath` | The `onboardapidotnet` `.nupkg`, or the folder it was extracted to. A package is extracted once under `%LOCALAPPDATA%/Bowire/onboardapi/<hash>`. The native libraries for this platform (`runtimes/<rid>/native`) are loaded from there. |
+| `Connections:N:Name` | The connection's name; the workbench reaches it as `onboardapi://<name>`. |
+| `Connections:N:DomainId` | The DDS domain. Network settings beyond the domain go through `CYCLONEDDS_URI`, as the runtime documents. |
+| `Connections:N:AllowSend` | Off by default. Without it every send is refused, naming this key. |
+| `Connections:N:TrustedNetwork` | Mark the connection's network as isolated. Sending without it is reported by the security check `ONBOARDAPI-SEND-UNTRUSTED` (critical): DDS carries no authentication here, so anyone on the segment can send too. |
+| `Connections:N:Endpoints:M:Interface` | An interface of the runtime, e.g. `HidJoystick`. |
+| `Connections:N:Endpoints:M:InstanceName` | The instance name the endpoint is created with. |
+| `Connections:N:Endpoints:M:Role` | `Client` or `Service`: Bowire's own role on that interface. |
+
+When the runtime is missing or cannot be loaded, the plugin stays quiet and the protocol's description says why.
+
+## Roles and messages
+
+The direction of a message follows the documented prefixes:
+
+| Direction | Prefixes |
+|---|---|
+| client → service | `Cmd`, `Config`, `Notify`, `Request` |
+| service → client | `Report`, `Event`, `Response`, `Stream` (`Stream` is best-effort) |
+
+An endpoint offers what its role sends as a method with a form, and what it receives as a stream. To send a service's report (a joystick's `ReportAxis`), Bowire takes the **service** role; to send a command to a camera, the **client** role. An interface configured in both roles appears twice; the service side is named `<Interface> (service)`.
+
+- An interface that extends another (MultiMount extends KinematicChain) lists the inherited messages too.
+- The runtime's list classes are repeated fields in the form.
+- A send has no reply; its result is `{}`. What comes back arrives on a stream.
+- Each stream buffers 256 messages and drops the oldest when the reader falls behind.
+- A channel sends message after message through the same guard and log as a single send.
+
+Endpoints are created on first use and disposed with the plugin; the runtime's clients and services are `IDisposable`.
+
+## Discovery
+
+The services come from the runtime's interfaces (the catalogue) and your endpoints. The plugin does not list the participants on a domain: the runtime documents no discovery API for that yet (#3).
+
+## The digital twin
+
+[`samples/appsettings.twin.json`](../samples/appsettings.twin.json) configures the onboardapi digital twin as its documentation describes it: domain 2, instance names equal to the interface names. The twin opens `HidJoystick` as a client and `Camera`, `CoordinateFrame`, `MultiMount` and `ObjectManager` as services, so Bowire takes the opposite roles:
+
+| Goal | Service in Bowire | Message |
+|---|---|---|
+| Fly the drone | `HidJoystick` (service) | `ReportAxis` `{ "KeyAxisIndex": 0..3, "Value": -1..1, "IsRemoved": false }` |
+| Move the gimbal | `HidJoystick` (service) | `ReportAxis`, axes 4..6 |
+| Zoom | `Camera` | `ConfigZoomLevel` `{ "Level": 0..7 }` |
+| Turn the gimbal | `MultiMount` | `NotifyAxisRotations` (client → service, a command) |
+| Watch positions | `CoordinateFrame` | stream `ReportPositions` |
+| Watch gimbal rotations | `MultiMount` | stream `ReportAxisRotations` |
+
+`NotifyAxisRotations` carries the client→service prefix: it turns the gimbal and is not a stream. The gimbal's rotations come back as `ReportAxisRotations`.
+
+### Twin tests
+
+`tests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests` run against your runtime and a running twin. They skip, saying what is missing, unless both are set:
+
+```powershell
+$env:BOWIRE_ONBOARDAPI_RUNTIME = "C:\path\to\onboardapidotnet.9.10.0.nupkg"
+$env:BOWIRE_ONBOARDAPI_TWIN = "1"   # with the twin running and EnableApplicationControllerInput false
+dotnet test --project tests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests
+```
+
+The catalogue tests need only the runtime. The flight tests wait on the twin's own reports, bounded by `TwinTests:DeadlineSeconds` in `twinsettings.json`.
+
+### Open points
+
+- **Does runtime 9.10 talk to the 9.9 twin?** Not yet run. The flight tests answer it.
+- **Does the twin hold the last axis value without further reports, or fall back to zero?** `Stick_NoFurtherReports_HoldOrFallBackIsRecorded` states which. Slice 2's dead man needs this answer.
+- **How do endpoints shut down?** Answered: the runtime's clients and services are `IDisposable`, and the plugin disposes them.
