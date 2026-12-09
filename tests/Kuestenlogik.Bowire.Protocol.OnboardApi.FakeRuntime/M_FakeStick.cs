@@ -26,6 +26,9 @@ namespace onboardapidotnet
     public abstract class M_FakeStick_IClient
     {
         public virtual void ReportAxis(M_FakeStick_AxisType Axis) { }
+
+        // Not public: the plugin must never override or list it.
+        protected virtual void ReportHidden(int Code) { }
     }
 
     public sealed class M_FakeStick_ServiceSender
@@ -44,6 +47,9 @@ namespace onboardapidotnet
 
         public void CmdCalibrate(M_FakeStick_CalibrationType C)
             => FakeBus.Deliver(_domain, "FakeStick", _name, toServices: true, c => ((M_FakeStick_IService)c).CmdCalibrate(C));
+
+        // Not public: the plugin must never see it (it uses the public API only).
+        private void CmdHidden(int Code) { _ = Code; }
     }
 
     public sealed class M_FakeStick_Service : IDisposable
