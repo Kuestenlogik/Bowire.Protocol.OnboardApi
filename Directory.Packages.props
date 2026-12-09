@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Bowire contract package: IBowireProtocol, IBowireSecurityChecks and the model types. -->
+    <PackageVersion Include="Kuestenlogik.Bowire" Version="2.13.0" />
+
+    <!-- Test-only -->
+    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100" />
+  </ItemGroup>
+</Project>

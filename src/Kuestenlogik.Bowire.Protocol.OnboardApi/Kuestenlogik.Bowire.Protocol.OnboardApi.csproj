@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Bowire onboardapi protocol plugin: the onboardapi interfaces of a DDS domain as services in the Bowire workbench, messages sent by hand from typed forms, incoming messages as streams. Runs on the user's own onboardapi .NET runtime, which it does not ship.</Description>
+    <PackageId>Kuestenlogik.Bowire.Protocol.OnboardApi</PackageId>
+    <PackageTags>bowire;bowire-plugin;onboardapi;dds;robotics;developer-tools</PackageTags>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Kuestenlogik.Bowire" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Kuestenlogik.Bowire.Protocol.OnboardApi.Tests" />
+    <InternalsVisibleTo Include="Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests" />
+  </ItemGroup>
+
+</Project>
