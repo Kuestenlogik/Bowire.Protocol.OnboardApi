@@ -58,6 +58,12 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable
             ?? throw new InvalidOperationException($"{side.Name}.send() returned nothing.");
     }
 
+    /// <summary>The interface's name.</summary>
+    public string Interface => _interface.Name;
+
+    /// <summary>Whether this endpoint receives <paramref name="name"/>.</summary>
+    public bool Receivable(string name) => _received.ContainsKey(name);
+
     /// <summary>Bowire's role on this endpoint.</summary>
     public OnboardApiRole Role { get; }
 

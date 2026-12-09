@@ -1,10 +1,16 @@
 // Copyright 2026 Küstenlogik
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
 using Kuestenlogik.Bowire.Models;
 using Kuestenlogik.Bowire.Protocol.OnboardApi.Configuration;
+using Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime;
 using Kuestenlogik.Bowire.Security;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Kuestenlogik.Bowire.Protocol.OnboardApi;
 
@@ -15,12 +21,14 @@ namespace Kuestenlogik.Bowire.Protocol.OnboardApi;
 /// which Bowire does not ship. A connection is reached as
 /// <c>onboardapi://{connection name}</c>.
 /// </summary>
-public sealed class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityChecks, IAsyncDisposable
+public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityChecks, IAsyncDisposable
 {
     /// <summary>The scheme of a connection's server URL.</summary>
     public const string Scheme = "onboardapi";
 
     private OnboardApiOptions _options = new(null, []);
+    private OnboardApiEndpoints? _endpoints;
+    private ILogger _logger = NullLogger.Instance;
 
     /// <inheritdoc />
     public string Name => "onboardapi";
@@ -34,49 +42,97 @@ public sealed class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityC
     /// <inheritdoc />
     public string Description => Status ?? "onboardapi interfaces on a DDS domain, through your own onboardapi runtime.";
 
+    /// <inheritdoc />
+    public bool InvokeNeedsDiscovery => false;
+
     /// <summary>What keeps the plugin from offering anything, or <c>null</c> when it is ready.</summary>
     public string? Status { get; private set; }
 
     /// <inheritdoc />
     public void Initialize(IServiceProvider? serviceProvider)
     {
+        _logger = (serviceProvider?.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger("Kuestenlogik.Bowire.Protocol.OnboardApi")
+            ?? NullLogger.Instance;
         var configuration = serviceProvider?.GetService(typeof(IConfiguration)) as IConfiguration;
         _options = configuration is null
             ? new OnboardApiOptions(null, [])
             : OnboardApiOptions.Bind(configuration.GetSection(OnboardApiOptions.SectionName));
-        Status = _options.RuntimePath is null
-            ? $"No onboardapi runtime configured. Download the onboardapidotnet package from the onboardapi releases, accept its licence, and set {OnboardApiOptions.SectionName}:RuntimePath to the .nupkg or its extracted folder."
-            : null;
+        if (_options.RuntimePath is null)
+        {
+            Status = $"No onboardapi runtime configured. Download the onboardapidotnet package from the onboardapi releases, accept its licence, and set {OnboardApiOptions.SectionName}:RuntimePath to the .nupkg or its extracted folder.";
+            return;
+        }
+        try
+        {
+            var runtime = OnboardApiRuntimeLoader.TryLoad(_options.RuntimePath, out var problem);
+            if (runtime is null)
+            {
+                Status = problem;
+                return;
+            }
+            _endpoints = new OnboardApiEndpoints(OnboardApiCatalogue.Read(runtime.Assembly));
+            Status = null;
+            LogRuntimeLoaded(_logger, runtime.Version, runtime.Folder);
+        }
+#pragma warning disable CA1031 // Do not catch general exception types — a broken runtime must not take the host down.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            Status = $"The onboardapi runtime at '{_options.RuntimePath}' could not be loaded: {ex.Message}";
+        }
     }
 
     /// <inheritdoc />
     public Task<List<BowireServiceInfo>> DiscoverAsync(string serverUrl, bool showInternalServices, CancellationToken ct = default)
     {
-        if (ConnectionFor(serverUrl) is null || Status is not null) return Task.FromResult(new List<BowireServiceInfo>());
-        return Task.FromResult(new List<BowireServiceInfo>());
+        var connection = ConnectionFor(serverUrl);
+        if (connection is null || _endpoints is null) return Task.FromResult(new List<BowireServiceInfo>());
+        var services = OnboardApiCatalogue.ToServices(_endpoints.Catalogue, connection);
+        foreach (var service in services) service.OriginUrl = serverUrl;
+        return Task.FromResult(services);
     }
 
     /// <inheritdoc />
-    public Task<InvokeResult> InvokeAsync(string serverUrl, string service, string method, List<string> jsonMessages,
+    public async Task<InvokeResult> InvokeAsync(string serverUrl, string service, string method, List<string> jsonMessages,
         bool showInternalServices, Dictionary<string, string>? metadata = null, CancellationToken ct = default)
-        => throw new InvalidOperationException(Status ?? "Sending is not available yet.");
+    {
+        ArgumentNullException.ThrowIfNull(jsonMessages);
+        var clock = Stopwatch.StartNew();
+        var (connection, index, endpoint) = Resolve(serverUrl, service);
+        var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
+        await SendAsync(connection, index, endpoint, message, jsonMessages.Count == 0 ? "{}" : jsonMessages[0]).ConfigureAwait(false);
+        return new InvokeResult("{}", clock.ElapsedMilliseconds, "OK", []);
+    }
 
     /// <inheritdoc />
-    public IAsyncEnumerable<string> InvokeStreamAsync(string serverUrl, string service, string method, List<string> jsonMessages,
-        bool showInternalServices, Dictionary<string, string>? metadata = null, CancellationToken ct = default)
-        => throw new InvalidOperationException(Status ?? "Streams are not available yet.");
+    public async IAsyncEnumerable<string> InvokeStreamAsync(string serverUrl, string service, string method, List<string> jsonMessages,
+        bool showInternalServices, Dictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var (_, _, endpoint) = Resolve(serverUrl, service);
+        var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
+        await foreach (var frame in endpoint.Subscribe(message, ct).ConfigureAwait(false))
+            yield return frame;
+    }
 
     /// <inheritdoc />
     public Task<IBowireChannel?> OpenChannelAsync(string serverUrl, string service, string method,
         bool showInternalServices, Dictionary<string, string>? metadata = null, CancellationToken ct = default)
-        => Task.FromResult<IBowireChannel?>(null);
+    {
+        var (connection, index, endpoint) = Resolve(serverUrl, service);
+        var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
+        CheckSendable(connection, index, endpoint, message);
+        return Task.FromResult<IBowireChannel?>(new SendChannel(json => SendAsync(connection, index, endpoint, message, json)));
+    }
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BowireSecurityCheckResult>> RunSecurityChecksAsync(BowireSecurityCheckContext context, CancellationToken ct)
         => Task.FromResult<IReadOnlyList<BowireSecurityCheckResult>>([]);
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public async ValueTask DisposeAsync()
+    {
+        if (_endpoints is not null) await _endpoints.DisposeAsync().ConfigureAwait(false);
+    }
 
     /// <summary>The configured connection <paramref name="serverUrl"/> names, or <c>null</c>.</summary>
     internal OnboardApiConnection? ConnectionFor(string serverUrl)
@@ -87,5 +143,99 @@ public sealed class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityC
             return null;
         }
         return _options.Connections.FirstOrDefault(c => string.Equals(c.Name, uri.Host, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The endpoint behind workbench service <paramref name="service"/>, or <c>null</c>.</summary>
+    internal OnboardApiEndpoint? EndpointFor(string serverUrl, string service)
+    {
+        var connection = ConnectionFor(serverUrl);
+        var config = connection?.Endpoints.FirstOrDefault(e => OnboardApiCatalogue.ServiceName(connection, e) == service);
+        return connection is null || config is null || _endpoints is null ? null : _endpoints.Get(connection, config);
+    }
+
+    private (OnboardApiConnection Connection, int Index, OnboardApiEndpoint Endpoint) Resolve(string serverUrl, string service)
+    {
+        if (_endpoints is null) throw new InvalidOperationException(Status ?? "The onboardapi runtime is not loaded.");
+        var connection = ConnectionFor(serverUrl) ?? throw new InvalidOperationException(
+            $"No onboardapi connection is configured for '{serverUrl}'. Add one under {OnboardApiOptions.SectionName}:Connections.");
+        var config = connection.Endpoints.FirstOrDefault(e => OnboardApiCatalogue.ServiceName(connection, e) == service)
+            ?? throw new InvalidOperationException($"Connection '{connection.Name}' has no endpoint '{service}'.");
+        var index = _options.Connections.ToList().IndexOf(connection);
+        return (connection, index, _endpoints.Get(connection, config));
+    }
+
+    private static void CheckSendable(OnboardApiConnection connection, int index, OnboardApiEndpoint endpoint, string message)
+    {
+        if (!connection.AllowSend)
+        {
+            throw new InvalidOperationException(
+                $"Sending is off for connection '{connection.Name}'. Set {OnboardApiOptions.SectionName}:Connections:{index}:AllowSend to true to allow it.");
+        }
+        if (endpoint.Sendable(message) is not null) return;
+        var other = endpoint.Role == OnboardApiRole.Client ? OnboardApiRole.Service : OnboardApiRole.Client;
+        throw new InvalidOperationException(endpoint.Receivable(message)
+            ? $"'{message}' is sent by {(other == OnboardApiRole.Service ? "the service" : "a client")} of {endpoint.Interface}; configure {endpoint.Interface} with Role {other} to send it."
+            : $"{endpoint.Interface} has no message '{message}'.");
+    }
+
+    private async Task SendAsync(OnboardApiConnection connection, int index, OnboardApiEndpoint endpoint, string message, string json)
+    {
+        CheckSendable(connection, index, endpoint, message);
+        var args = OnboardApiMessageCodec.ToArguments(endpoint.Sendable(message)!, json);
+        await endpoint.SendAsync(message, args).ConfigureAwait(false);
+        // The audit line for every send: what went where, and how much — never the payload.
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        LogSent(_logger, connection.Name, connection.DomainId, endpoint.Interface, message, bytes);
+    }
+
+    [LoggerMessage(EventId = 4100, Level = LogLevel.Information,
+        Message = "onboardapi sent {Interface}/{Message} on connection {Connection} (domain {DomainId}), {Bytes} bytes")]
+    private static partial void LogSent(ILogger logger, string connection, int domainId, string @interface, string message, int bytes);
+
+    [LoggerMessage(EventId = 4101, Level = LogLevel.Information, Message = "onboardapi runtime {Version} loaded from {Folder}")]
+    private static partial void LogRuntimeLoaded(ILogger logger, string version, string folder);
+
+    /// <summary>
+    /// A channel that sends each message through the same guarded path as a
+    /// single send; it has no responses (what comes back is a stream).
+    /// </summary>
+    private sealed class SendChannel(Func<string, Task> send) : IBowireChannel
+    {
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _sent;
+
+        public string Id { get; } = Guid.NewGuid().ToString("N");
+        public bool IsClientStreaming => true;
+        public bool IsServerStreaming => false;
+        public int SentCount => Volatile.Read(ref _sent);
+        public bool IsClosed => _closed.Task.IsCompleted;
+        public long ElapsedMs => _clock.ElapsedMilliseconds;
+
+        public async Task<bool> SendAsync(string jsonMessage, CancellationToken ct = default)
+        {
+            if (IsClosed) return false;
+            await send(jsonMessage).ConfigureAwait(false);
+            Interlocked.Increment(ref _sent);
+            return true;
+        }
+
+        public Task CloseAsync(CancellationToken ct = default)
+        {
+            _closed.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<string> ReadResponsesAsync([EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await _closed.Task.WaitAsync(ct).ConfigureAwait(false);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _closed.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
     }
 }

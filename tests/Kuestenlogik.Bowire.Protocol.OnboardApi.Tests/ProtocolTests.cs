@@ -1,0 +1,252 @@
+// Copyright 2026 Küstenlogik
+// SPDX-License-Identifier: Apache-2.0
+
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Kuestenlogik.Bowire.Protocol.OnboardApi.Configuration;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Tests;
+
+/// <summary>
+/// The plugin end to end on the fake runtime: discovery, sends by hand with
+/// the send guard and the audit log, incoming messages as streams, channels.
+/// </summary>
+public sealed class ProtocolTests : IAsyncDisposable
+{
+    private const string Url = "onboardapi://lab";
+    private readonly string _name = Guid.NewGuid().ToString("N");
+    private readonly RecordingLogger _log = new();
+    private readonly List<BowireOnboardApiProtocol> _plugins = [];
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var plugin in _plugins) await plugin.DisposeAsync();
+        _log.Dispose();
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private BowireOnboardApiProtocol Plugin(bool allowSend = true, string? runtimePath = null)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Bowire:Plugins:OnboardApi:RuntimePath"] = runtimePath ?? RuntimeLoaderTests.FakeFolder,
+            ["Bowire:Plugins:OnboardApi:Connections:0:Name"] = "lab",
+            ["Bowire:Plugins:OnboardApi:Connections:0:DomainId"] = "9",
+            ["Bowire:Plugins:OnboardApi:Connections:0:AllowSend"] = allowSend ? "true" : "false",
+        };
+        var endpoints = new (string If, string Role)[] { ("FakeStick", "Client"), ("FakeStick", "Service"), ("FakeCamera", "Client"), ("FakeCamera", "Service") };
+        for (var i = 0; i < endpoints.Length; i++)
+        {
+            values[$"Bowire:Plugins:OnboardApi:Connections:0:Endpoints:{i}:Interface"] = endpoints[i].If;
+            values[$"Bowire:Plugins:OnboardApi:Connections:0:Endpoints:{i}:InstanceName"] = _name;
+            values[$"Bowire:Plugins:OnboardApi:Connections:0:Endpoints:{i}:Role"] = endpoints[i].Role;
+        }
+        var services = new ServiceCollection()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build())
+            .AddLogging(b => b.AddProvider(_log))
+            .BuildServiceProvider();
+        var plugin = new BowireOnboardApiProtocol();
+        plugin.Initialize(services);
+        _plugins.Add(plugin);
+        return plugin;
+    }
+
+    /// <summary>
+    /// A stream of <paramref name="method"/> whose subscription is registered
+    /// before this returns; disposing it cancels the read in flight first.
+    /// </summary>
+    private static async Task<Subscription> Stream(BowireOnboardApiProtocol plugin, string service, string method)
+    {
+        var endpoint = plugin.EndpointFor(Url, service)!;
+        var before = endpoint.SubscriberCount(method);
+        var subscription = new Subscription(ct => plugin.InvokeStreamAsync(Url, service, method, [], false, null, ct));
+        await endpoint.SubscriberCountReached(method, before + 1).WaitAsync(Ct);
+        return subscription;
+    }
+
+    private static JsonElement Json(string frame)
+    {
+        using var doc = JsonDocument.Parse(frame);
+        return doc.RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task Discover_ListsTheConfiguredEndpoints()
+    {
+        var services = await Plugin().DiscoverAsync(Url, false, Ct);
+
+        Assert.Equal(["FakeStick", "FakeStick (service)", "FakeCamera", "FakeCamera (service)"], services.Select(s => s.Name));
+    }
+
+    [Fact]
+    public async Task Invoke_ReportAxisAsStickService_ReachesAClient()
+    {
+        var plugin = Plugin();
+        await using var frames = await Stream(plugin, "FakeStick", "ReportAxis");
+
+        var result = await plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.5 } }"""], false, null, Ct);
+
+        Assert.Equal("OK", result.Status);
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(0.5, Json(frames.Current).GetProperty("Axis").GetProperty("Value").GetDouble());
+    }
+
+    // Review Focus 2: with AllowSend off nothing reaches the runtime.
+    [Fact]
+    public async Task Invoke_WithAllowSendOff_IsRefusedAndNothingIsSent()
+    {
+        var plugin = Plugin(allowSend: false);
+        await using var frames = await Stream(plugin, "FakeStick", "ReportAxis");
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.9 } }"""], false, null, Ct));
+        Assert.Contains("Bowire:Plugins:OnboardApi:Connections:0:AllowSend", refused.Message, StringComparison.Ordinal);
+
+        // A marker sent past the guard is the first thing the client sees.
+        var marker = Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime.OnboardApiMessageCodec.ToArguments(
+            plugin.EndpointFor(Url, "FakeStick (service)")!.Sendable("ReportAxis")!, """{ "Axis": { "KeyAxisIndex": 3, "Value": 0 } }""");
+        await plugin.EndpointFor(Url, "FakeStick (service)")!.SendAsync("ReportAxis", marker);
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(3, Json(frames.Current).GetProperty("Axis").GetProperty("KeyAxisIndex").GetInt32());
+    }
+
+    [Fact]
+    public async Task Invoke_AMessageTheRoleCannotSend_NamesTheRole()
+    {
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Plugin().InvokeAsync(Url, "FakeStick", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.5 } }"""], false, null, Ct));
+
+        Assert.Contains("Role Service", refused.Message, StringComparison.Ordinal);
+    }
+
+    // Review Focus 3: bad JSON is the user's input, an ArgumentException naming the field.
+    [Fact]
+    public async Task Invoke_BadJson_IsAnArgumentExceptionNamingTheField()
+    {
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => Plugin().InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": "fast" } }"""], false, null, Ct));
+
+        Assert.Contains("Axis.Value", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Invoke_AnUnknownServiceOrConnection_IsRefusedByName()
+    {
+        var plugin = Plugin();
+
+        var noService = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "Gimbal", "CmdX", ["{}"], false, null, Ct));
+        Assert.Contains("Gimbal", noService.Message, StringComparison.Ordinal);
+        var noConnection = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync("onboardapi://elsewhere", "FakeStick", "CmdCalibrate", ["{}"], false, null, Ct));
+        Assert.Contains("elsewhere", noConnection.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InvokeStream_ReportZoomLevel_StreamsWhatTheServiceReports()
+    {
+        var plugin = Plugin();
+        await using var frames = await Stream(plugin, "FakeCamera", "ReportZoomLevel");
+
+        await plugin.InvokeAsync(Url, "FakeCamera (service)", "ReportZoomLevel", ["""{ "Level": { "Level": 4 }, "IsRemoved": false }"""], false, null, Ct);
+
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(4, Json(frames.Current).GetProperty("Level").GetProperty("Level").GetInt32());
+    }
+
+    [Fact]
+    public async Task Channel_SendsTwice_BothArrive()
+    {
+        var plugin = Plugin();
+        await using var frames = await Stream(plugin, "FakeCamera (service)", "ConfigZoomLevel");
+
+        await using var channel = (await plugin.OpenChannelAsync(Url, "FakeCamera", "ConfigZoomLevel", false, null, Ct))!;
+        Assert.True(await channel.SendAsync("""{ "Level": { "Level": 1 } }""", Ct));
+        Assert.True(await channel.SendAsync("""{ "Level": { "Level": 2 } }""", Ct));
+        await channel.CloseAsync(Ct);
+
+        var seen = new List<int>();
+        while (seen.Count < 2 && await frames.MoveNextAsync()) seen.Add(Json(frames.Current).GetProperty("Level").GetProperty("Level").GetInt32());
+        Assert.Equal([1, 2], seen.Order());
+        Assert.Equal(2, channel.SentCount);
+    }
+
+    [Fact]
+    public async Task Send_IsLoggedWithoutThePayload()
+    {
+        await Plugin().InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.123456 } }"""], false, null, Ct);
+
+        var entry = Assert.Single(_log.Entries, e => e.EventId == 4100);
+        Assert.Contains("ReportAxis", entry.Text, StringComparison.Ordinal);
+        Assert.Contains("lab", entry.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.123456", entry.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(entry.State, kv => kv.Value?.ToString()?.Contains("0.123456", StringComparison.Ordinal) == true);
+    }
+
+    // Review Focus 1: a broken runtime path leaves the plugin quiet and explained.
+    [Fact]
+    public async Task Discover_RuntimeMissingOrBroken_NoExceptionReachesTheCaller()
+    {
+        var empty = Directory.CreateTempSubdirectory("onboardapi-broken-").FullName;
+        try
+        {
+            var plugin = Plugin(runtimePath: empty);
+
+            Assert.Empty(await plugin.DiscoverAsync(Url, false, Ct));
+            Assert.Contains("lib/netstandard2.1/onboardapidotnet.dll", plugin.Status, StringComparison.Ordinal);
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis", ["{}"], false, null, Ct));
+            Assert.Contains("lib/netstandard2.1/onboardapidotnet.dll", refused.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(empty, recursive: true);
+        }
+    }
+
+    private sealed class Subscription : IAsyncEnumerator<string>
+    {
+        private readonly CancellationTokenSource _cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        private readonly IAsyncEnumerator<string> _inner;
+        private Task<bool>? _first;
+        private Task<bool> _pending;
+
+        public Subscription(Func<CancellationToken, IAsyncEnumerable<string>> open)
+        {
+            _inner = open(_cts.Token).GetAsyncEnumerator(_cts.Token);
+            _first = _inner.MoveNextAsync().AsTask();
+            _pending = _first;
+        }
+
+        public string Current => _inner.Current;
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            _pending = Interlocked.Exchange(ref _first, null) ?? _inner.MoveNextAsync().AsTask();
+            return new ValueTask<bool>(_pending);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _cts.CancelAsync();
+            try { await _pending; } catch (OperationCanceledException) { }
+            await _inner.DisposeAsync();
+            _cts.Dispose();
+        }
+    }
+
+    private sealed class RecordingLogger : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<(int EventId, string Text, IReadOnlyList<KeyValuePair<string, object?>> State)> Entries { get; } = new();
+        public ILogger CreateLogger(string categoryName) => this;
+        public void Dispose() { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Enqueue((eventId.Id, formatter(state, exception),
+                state as IReadOnlyList<KeyValuePair<string, object?>> ?? []));
+    }
+}
