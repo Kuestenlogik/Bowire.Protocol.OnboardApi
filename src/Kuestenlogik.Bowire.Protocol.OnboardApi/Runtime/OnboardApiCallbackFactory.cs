@@ -47,9 +47,9 @@ internal static class OnboardApiCallbackFactory
             var sink = builder.DefineField(SinkField, typeof(Action<string, object?[]>), FieldAttributes.Public);
             var invoke = typeof(Action<string, object?[]>).GetMethod(nameof(Action.Invoke))!;
 
-            foreach (var method in callbackBase.GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                .Where(m => m.IsVirtual && !m.IsFinal && !m.IsSpecialName && m.ReturnType == typeof(void)
-                    && m.DeclaringType != typeof(object)))
+            // Only the messages: a virtual Dispose or anything else on the
+            // class keeps the runtime's own implementation.
+            foreach (var method in OnboardApiCatalogue.CallbackMethods(callbackBase))
             {
                 var parameters = method.GetParameters();
                 var overriding = builder.DefineMethod(method.Name,

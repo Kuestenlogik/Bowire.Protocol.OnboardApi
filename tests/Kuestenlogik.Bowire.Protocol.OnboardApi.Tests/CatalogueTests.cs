@@ -20,7 +20,7 @@ public sealed class CatalogueTests
     {
         var catalogue = FakeCatalogue();
 
-        Assert.Equal(["FakeCamera", "FakeStick"], catalogue.Select(i => i.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["FakeCamera", "FakeMount", "FakeStick"], catalogue.Select(i => i.Name).Order(StringComparer.Ordinal));
         var stick = catalogue.Single(i => i.Name == "FakeStick");
         Assert.Equal(OnboardApiDirection.ToClient, stick.Messages.Single(m => m.Name == "ReportAxis").Direction);
         Assert.Equal(OnboardApiDirection.ToService, stick.Messages.Single(m => m.Name == "CmdCalibrate").Direction);
@@ -113,5 +113,21 @@ public sealed class CatalogueTests
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Bowire.Protocol.OnboardApi.slnx"))) dir = dir.Parent;
         return dir?.FullName ?? throw new InvalidOperationException("Repository root not found.");
+    }
+
+    // The documented MultiMount extends KinematicChain; its gimbal messages
+    // are inherited and must be listed, a public Dispose must not.
+    [Fact]
+    public void Read_AnExtendedInterface_ListsInheritedMessagesAndNoDispose()
+    {
+        var mount = FakeCatalogue().Single(i => i.Name == "FakeMount");
+
+        Assert.Equal(
+            ["CmdPark", "NotifyAxisRotations", "ReportAxisRotations", "ReportMountStatus"],
+            mount.Messages.Select(m => m.Name).Order(StringComparer.Ordinal));
+        var notify = mount.Messages.Single(m => m.Name == "NotifyAxisRotations");
+        Assert.Equal(OnboardApiDirection.ToService, notify.Direction);
+        Assert.NotNull(notify.Send);
+        Assert.NotNull(notify.Callback);
     }
 }

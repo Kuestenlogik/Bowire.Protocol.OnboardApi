@@ -89,21 +89,42 @@ internal static class OnboardApiCatalogue
         return result;
     }
 
-    /// <summary>The public methods of what <c>send()</c> returns on <paramref name="side"/>.</summary>
+    /// <summary>
+    /// The documented message prefixes: client to service <c>Cmd</c>,
+    /// <c>Config</c>, <c>Notify</c>, <c>Request</c>; service to client
+    /// <c>Report</c>, <c>Event</c>, <c>Response</c>, <c>Stream</c>.
+    /// </summary>
+    private static readonly string[] s_prefixes = ["Cmd", "Config", "Notify", "Request", "Report", "Event", "Response", "Stream"];
+
+    /// <summary>
+    /// Whether <paramref name="method"/> is a message: public, declared by a
+    /// type of the runtime itself (an interface may extend another, as
+    /// MultiMount extends KinematicChain), and named with a documented
+    /// prefix — so <c>Dispose</c>, <c>ToString</c> and the like never are.
+    /// </summary>
+    internal static bool IsMessage(MethodInfo method)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        var runtime = method.ReflectedType?.Assembly;
+        return method.IsPublic && !method.IsStatic && !method.IsSpecialName && method.ReturnType == typeof(void)
+            && method.DeclaringType?.Assembly == runtime
+            && s_prefixes.Any(p => method.Name.Length > p.Length && method.Name.StartsWith(p, StringComparison.Ordinal) && char.IsUpper(method.Name[p.Length]));
+    }
+
+    /// <summary>The messages of what <c>send()</c> returns on <paramref name="side"/>, inherited ones included.</summary>
     private static IEnumerable<MethodInfo> SendMethods(Type? side)
     {
         var send = side?.GetMethod("send", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes);
         return send is null
             ? []
-            : send.ReturnType.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(m => !m.IsSpecialName);
+            : send.ReturnType.GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(IsMessage);
     }
 
-    /// <summary>The public virtual methods of a callback class, one per message.</summary>
-    private static IEnumerable<MethodInfo> CallbackMethods(Type? callbacks)
+    /// <summary>The overridable messages of a callback class, inherited ones included.</summary>
+    internal static IEnumerable<MethodInfo> CallbackMethods(Type? callbacks)
         => callbacks is null
             ? []
-            : callbacks.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-                .Where(m => m.IsVirtual && !m.IsFinal && !m.IsSpecialName);
+            : callbacks.GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(m => m.IsVirtual && !m.IsFinal && IsMessage(m));
 
     /// <summary>
     /// The configured endpoints of <paramref name="connection"/> as workbench

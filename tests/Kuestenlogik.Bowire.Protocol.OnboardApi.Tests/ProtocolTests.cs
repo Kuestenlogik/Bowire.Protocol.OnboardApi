@@ -64,7 +64,8 @@ public sealed class ProtocolTests : IAsyncDisposable
         var endpoint = plugin.EndpointFor(Url, service)!;
         var before = endpoint.SubscriberCount(method);
         var subscription = new Subscription(ct => plugin.InvokeStreamAsync(Url, service, method, [], false, null, ct));
-        await endpoint.SubscriberCountReached(method, before + 1).WaitAsync(Ct);
+        await Task.WhenAny(endpoint.SubscriberCountReached(method, before + 1), subscription.First).WaitAsync(Ct);
+        if (subscription.First.IsFaulted) await subscription.First; // a refused subscription fails the test, never hangs it
         return subscription;
     }
 
@@ -212,12 +213,16 @@ public sealed class ProtocolTests : IAsyncDisposable
         private readonly CancellationTokenSource _cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         private readonly IAsyncEnumerator<string> _inner;
         private Task<bool>? _first;
+
+        /// <summary>The first read, started at construction.</summary>
+        public Task<bool> First { get; private set; } = Task.FromResult(false);
         private Task<bool> _pending;
 
         public Subscription(Func<CancellationToken, IAsyncEnumerable<string>> open)
         {
             _inner = open(_cts.Token).GetAsyncEnumerator(_cts.Token);
             _first = _inner.MoveNextAsync().AsTask();
+            First = _first;
             _pending = _first;
         }
 

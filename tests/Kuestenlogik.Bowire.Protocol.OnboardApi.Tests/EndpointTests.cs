@@ -43,7 +43,8 @@ public sealed class EndpointTests : IAsyncDisposable
         var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var e = endpoint.Subscribe(message, cts.Token).GetAsyncEnumerator(cts.Token);
         var primed = new Primed(e, cts);
-        await endpoint.SubscriberCountReached(message, before + 1).WaitAsync(Ct);
+        await Task.WhenAny(endpoint.SubscriberCountReached(message, before + 1), primed.First).WaitAsync(Ct);
+        if (primed.First.IsFaulted) await primed.First; // a refused subscription fails the test, never hangs it
         return primed;
     }
 
@@ -168,6 +169,25 @@ public sealed class EndpointTests : IAsyncDisposable
         Assert.Same(Endpoint(lab, OnboardApiRole.Client), Endpoint(lab, OnboardApiRole.Client));
     }
 
+    // A message the interface inherits (as MultiMount inherits
+    // NotifyAxisRotations from KinematicChain) reaches the subscriber.
+    [Fact]
+    public async Task InheritedMessage_ReachesTheSubscriber()
+    {
+        var mount = new OnboardApiConnection("m", 11, AllowSend: true, TrustedNetwork: false,
+            [
+                new OnboardApiEndpointConfig("FakeMount", _name, OnboardApiRole.Service),
+                new OnboardApiEndpointConfig("FakeMount", _name, OnboardApiRole.Client),
+            ]);
+        await using var frames = await Subscribed(Endpoint(mount, OnboardApiRole.Service), "NotifyAxisRotations");
+
+        await Endpoint(mount, OnboardApiRole.Client).SendAsync("NotifyAxisRotations", [new[] { 1.5, -2.0 }]);
+
+        Assert.True(await frames.MoveNextAsync());
+        using var doc = JsonDocument.Parse(frames.Current);
+        Assert.Equal(-2.0, doc.RootElement.GetProperty("Angles")[1].GetDouble());
+    }
+
     /// <summary>
     /// A subscription whose first read is started at once (so the subscriber
     /// is registered before the send), and which is cancelled before it is
@@ -178,6 +198,9 @@ public sealed class EndpointTests : IAsyncDisposable
         private readonly IAsyncEnumerator<string> _inner;
         private readonly CancellationTokenSource _cts;
         private Task<bool>? _first;
+
+        /// <summary>The first read, started at construction.</summary>
+        public Task<bool> First { get; private set; } = Task.FromResult(false);
         private Task<bool>? _pending;
 
         public Primed(IAsyncEnumerator<string> inner, CancellationTokenSource cts)
@@ -185,6 +208,7 @@ public sealed class EndpointTests : IAsyncDisposable
             _inner = inner;
             _cts = cts;
             _first = inner.MoveNextAsync().AsTask();
+            First = _first;
             _pending = _first;
         }
 
