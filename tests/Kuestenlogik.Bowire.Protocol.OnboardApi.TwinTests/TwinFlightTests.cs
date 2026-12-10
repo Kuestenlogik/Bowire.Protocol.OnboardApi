@@ -144,15 +144,19 @@ public sealed class TwinFlightTests
             var (key, previous) = await Climb(twin, frames); // the stick is released here, no zero sent
             var moving = 0;
             var watched = 0;
+            // Other entities keep reporting; the drone is silent when none of
+            // its own frames came for the quiet time.
+            var sinceOwn = System.Diagnostics.Stopwatch.StartNew();
             while (watched < twin.FramesWithoutReports)
             {
-                if (await frames.TryNextAsync(quiet) is not { } frame)
+                if (sinceOwn.Elapsed >= quiet || await frames.TryNextAsync(quiet - sinceOwn.Elapsed) is not { } frame)
                 {
                     Note($"Without further reports '{key}' went silent after {watched} frames ({moving} still moving): the twin falls back to zero and reports only changes.");
                     return;
                 }
                 var (k, p) = Position(frame);
                 if (k != key) continue;
+                sinceOwn.Restart();
                 watched++;
                 if (Distance(previous, p) > still) moving++;
                 previous = p;

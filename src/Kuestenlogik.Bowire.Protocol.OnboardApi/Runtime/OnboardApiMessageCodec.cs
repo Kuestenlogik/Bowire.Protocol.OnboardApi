@@ -22,7 +22,8 @@ internal static class OnboardApiMessageCodec
         NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
         // The form sends an enum by name; numbers are read too.
-        Converters = { new JsonStringEnumConverter() },
+        // The runtime's message lists are no collections System.Text.Json can fill.
+        Converters = { new JsonStringEnumConverter(), new OnboardApiListConverter() },
     };
 
     /// <summary>

@@ -39,22 +39,21 @@ namespace onboardapidotnet
         public M_FakeChain_DoubleVector Angle { get; set; } = new M_FakeChain_DoubleVector();
     }
 
-    public class M_FakeChain_AxisRotationListType : IList<M_FakeChain_AxisRotationType>
+    // The runtime's message lists (220 of them in 9.10) are enumerable with
+    // Add and a parameterless constructor, but no IList or ICollection; only
+    // its std_vector_* types are lists. The fake has the same shape.
+    public class M_FakeChain_AxisRotationListType : IDisposable, IEnumerable<M_FakeChain_AxisRotationType>
     {
         private readonly List<M_FakeChain_AxisRotationType> _items = new List<M_FakeChain_AxisRotationType>();
-        public int Capacity { get => _items.Capacity; set => _items.Capacity = value; }
-        public M_FakeChain_AxisRotationType this[int index] { get => _items[index]; set => _items[index] = value; }
+        public M_FakeChain_AxisRotationListType() { }
+        public M_FakeChain_AxisRotationListType(IEnumerable<M_FakeChain_AxisRotationType> items) => _items.AddRange(items);
         public int Count => _items.Count;
         public bool IsReadOnly => false;
+        public M_FakeChain_AxisRotationType this[int index] { get => _items[index]; set => _items[index] = value; }
         public void Add(M_FakeChain_AxisRotationType item) => _items.Add(item);
         public void Clear() => _items.Clear();
-        public bool Contains(M_FakeChain_AxisRotationType item) => _items.Contains(item);
-        public void CopyTo(M_FakeChain_AxisRotationType[] array, int arrayIndex) => _items.CopyTo(array, arrayIndex);
+        public void Dispose() { }
         public IEnumerator<M_FakeChain_AxisRotationType> GetEnumerator() => _items.GetEnumerator();
-        public int IndexOf(M_FakeChain_AxisRotationType item) => _items.IndexOf(item);
-        public void Insert(int index, M_FakeChain_AxisRotationType item) => _items.Insert(index, item);
-        public bool Remove(M_FakeChain_AxisRotationType item) => _items.Remove(item);
-        public void RemoveAt(int index) => _items.RemoveAt(index);
         IEnumerator IEnumerable.GetEnumerator() => _items.GetEnumerator();
     }
 
