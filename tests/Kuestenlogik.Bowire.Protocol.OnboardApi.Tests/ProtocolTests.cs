@@ -8,6 +8,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+using Kuestenlogik.Bowire.Invocation;
+
 namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Tests;
 
 /// <summary>
@@ -104,9 +106,11 @@ public sealed class ProtocolTests : IAsyncDisposable
         var plugin = Plugin(allowSend: false);
         await using var frames = await Stream(plugin, "FakeStick", "ReportAxis");
 
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+        var refused = await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
             ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.9 } }"""], false, null, Ct));
+        Assert.Equal(BowireInvocationFailure.Refused, refused.Failure);
         Assert.Contains("Bowire:Plugins:OnboardApi:Connections:0:AllowSend", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("Bowire:Plugins:OnboardApi:Connections:0:AllowSend", refused.Details["setting"]);
 
         // A marker sent past the guard is the first thing the client sees.
         var marker = Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime.OnboardApiMessageCodec.ToArguments(
@@ -119,19 +123,22 @@ public sealed class ProtocolTests : IAsyncDisposable
     [Fact]
     public async Task Invoke_AMessageTheRoleCannotSend_NamesTheRole()
     {
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Plugin().InvokeAsync(Url, "FakeStick", "ReportAxis",
+        var refused = await Assert.ThrowsAsync<BowireInvocationException>(() => Plugin().InvokeAsync(Url, "FakeStick", "ReportAxis",
             ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.5 } }"""], false, null, Ct));
 
+        Assert.Equal(BowireInvocationFailure.Refused, refused.Failure);
         Assert.Contains("Role Service", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("Service", refused.Details["role"]);
     }
 
-    // Review Focus 3: bad JSON is the user's input, an ArgumentException naming the field.
+    // Review Focus 3: bad JSON is the user's input, InvalidInput naming the field (#9).
     [Fact]
-    public async Task Invoke_BadJson_IsAnArgumentExceptionNamingTheField()
+    public async Task Invoke_BadJson_IsInvalidInputNamingTheField()
     {
-        var refused = await Assert.ThrowsAsync<ArgumentException>(() => Plugin().InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+        var refused = await Assert.ThrowsAsync<BowireInvocationException>(() => Plugin().InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
             ["""{ "Axis": { "KeyAxisIndex": 0, "Value": "fast" } }"""], false, null, Ct));
 
+        Assert.Equal(BowireInvocationFailure.InvalidInput, refused.Failure);
         Assert.Contains("Axis.Value", refused.Message, StringComparison.Ordinal);
     }
 
@@ -140,10 +147,14 @@ public sealed class ProtocolTests : IAsyncDisposable
     {
         var plugin = Plugin();
 
-        var noService = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "Gimbal", "CmdX", ["{}"], false, null, Ct));
+        var noService = await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "Gimbal", "CmdX", ["{}"], false, null, Ct));
+        Assert.Equal(BowireInvocationFailure.InvalidInput, noService.Failure);
         Assert.Contains("Gimbal", noService.Message, StringComparison.Ordinal);
-        var noConnection = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync("onboardapi://elsewhere", "FakeStick", "CmdCalibrate", ["{}"], false, null, Ct));
+        var noConnection = await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync("onboardapi://elsewhere", "FakeStick", "CmdCalibrate", ["{}"], false, null, Ct));
+        Assert.Equal(BowireInvocationFailure.InvalidInput, noConnection.Failure);
         Assert.Contains("elsewhere", noConnection.Message, StringComparison.Ordinal);
+        var noMessage = await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "FakeStick", "CmdNothing", ["{}"], false, null, Ct));
+        Assert.Equal(BowireInvocationFailure.InvalidInput, noMessage.Failure);
     }
 
     [Fact]
@@ -175,6 +186,24 @@ public sealed class ProtocolTests : IAsyncDisposable
         Assert.Equal(2, channel.SentCount);
     }
 
+    // #9: a message the plugin cannot read is InvalidInput, which Bowire's
+    // channel answers with sendRejected; the channel itself goes on.
+    [Fact]
+    public async Task Channel_AnUnreadableMessage_IsInvalidInput_AndTheNextOneArrives()
+    {
+        var plugin = Plugin();
+        await using var frames = await Stream(plugin, "FakeCamera (service)", "ConfigZoomLevel");
+        await using var channel = (await plugin.OpenChannelAsync(Url, "FakeCamera", "ConfigZoomLevel", false, null, Ct))!;
+
+        var refused = await Assert.ThrowsAsync<BowireInvocationException>(() => channel.SendAsync("""{ "Level": { "Level": "high" } }""", Ct));
+        Assert.Equal(BowireInvocationFailure.InvalidInput, refused.Failure);
+        Assert.True(await channel.SendAsync("""{ "Level": { "Level": 4 } }""", Ct));
+
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(4, Json(frames.Current).GetProperty("Level").GetProperty("Level").GetInt32());
+        Assert.Equal(1, channel.SentCount);
+    }
+
     [Fact]
     public async Task Send_IsLoggedWithoutThePayload()
     {
@@ -199,8 +228,10 @@ public sealed class ProtocolTests : IAsyncDisposable
 
             Assert.Empty(await plugin.DiscoverAsync(Url, false, Ct));
             Assert.Contains("lib/netstandard2.1/onboardapidotnet.dll", plugin.Status, StringComparison.Ordinal);
-            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis", ["{}"], false, null, Ct));
+            var refused = await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis", ["{}"], false, null, Ct));
+            Assert.Equal(BowireInvocationFailure.Refused, refused.Failure);
             Assert.Contains("lib/netstandard2.1/onboardapidotnet.dll", refused.Message, StringComparison.Ordinal);
+            Assert.Equal("Bowire:Plugins:OnboardApi:RuntimePath", refused.Details["setting"]);
         }
         finally
         {

@@ -38,6 +38,17 @@ An endpoint offers what its role sends as a method with a form, and what it rece
 
 Endpoints are created on first use and disposed with the plugin; the runtime's clients and services are `IDisposable`.
 
+### When a send is not made
+
+Every refusal happens before an endpoint is created, so nothing reaches the runtime. The plugin reports it in Bowire's own failure kinds (Bowire 2.14 or later):
+
+| Cause | Failure | gRPC status (reason) | Details |
+|---|---|---|---|
+| `AllowSend` off, the runtime not loaded, a message the configured role does not send | Refused | `FAILED_PRECONDITION` (`REFUSED`) | `connection`, and `setting` or `role` naming what to change |
+| JSON that does not fit the form, an unknown connection, endpoint or message | InvalidInput | `INVALID_ARGUMENT` (`INVALID_INPUT`) | `connection` where one is known |
+
+On a channel both answer the one message with `sendRejected`; the channel stays open for the next one.
+
 ## Discovery
 
 The services come from the runtime's interfaces (the catalogue) and your endpoints. The plugin does not list the participants on a domain: the runtime documents no discovery API for that yet (#3).

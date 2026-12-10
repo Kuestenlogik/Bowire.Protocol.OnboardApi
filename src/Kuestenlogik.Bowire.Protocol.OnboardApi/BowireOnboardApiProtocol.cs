@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Kuestenlogik.Bowire.Invocation;
 using Kuestenlogik.Bowire.Models;
 using Kuestenlogik.Bowire.Protocol.OnboardApi.Configuration;
 using Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime;
@@ -169,11 +170,14 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     /// <summary>The connection and endpoint configuration behind a workbench service; nothing is created yet.</summary>
     private (OnboardApiConnection Connection, OnboardApiEndpointConfig Config) Resolve(string serverUrl, string service)
     {
-        if (_endpoints is null) throw new InvalidOperationException(Status ?? "The onboardapi runtime is not loaded.");
-        var connection = ConnectionFor(serverUrl) ?? throw new InvalidOperationException(
+        if (_endpoints is null)
+        {
+            throw Refused(Status ?? "The onboardapi runtime is not loaded.", ("setting", $"{OnboardApiOptions.SectionName}:RuntimePath"));
+        }
+        var connection = ConnectionFor(serverUrl) ?? throw InvalidInput(
             $"No onboardapi connection is configured for '{serverUrl}'. Add one under {OnboardApiOptions.SectionName}:Connections.");
         var config = connection.Endpoints.FirstOrDefault(e => OnboardApiCatalogue.ServiceName(connection, e) == service)
-            ?? throw new InvalidOperationException($"Connection '{connection.Name}' has no endpoint '{service}'.");
+            ?? throw InvalidInput($"Connection '{connection.Name}' has no endpoint '{service}'.", ("connection", connection.Name));
         return (connection, config);
     }
 
@@ -185,25 +189,53 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     {
         if (!connection.AllowSend)
         {
-            throw new InvalidOperationException(
-                $"Sending is off for connection '{connection.Name}'. Set {connection.ConfigPath}:AllowSend to true to allow it.");
+            throw Refused(
+                $"Sending is off for connection '{connection.Name}'. Set {connection.ConfigPath}:AllowSend to true to allow it.",
+                ("connection", connection.Name), ("setting", $"{connection.ConfigPath}:AllowSend"));
         }
         var iface = _endpoints!.Catalogue.FirstOrDefault(i => string.Equals(i.Name, config.Interface, StringComparison.Ordinal))
-            ?? throw new InvalidOperationException($"The onboardapi runtime has no interface '{config.Interface}'.");
+            ?? throw Refused($"The onboardapi runtime has no interface '{config.Interface}'.", ("connection", connection.Name));
         var sends = config.Role == OnboardApiRole.Client ? OnboardApiDirection.ToService : OnboardApiDirection.ToClient;
         var candidates = iface.Messages.Where(m => string.Equals(m.Name, message, StringComparison.Ordinal)).ToList();
         if (candidates.Any(m => m.Direction == sends && m.Send is not null)) return;
         var other = config.Role == OnboardApiRole.Client ? OnboardApiRole.Service : OnboardApiRole.Client;
-        throw new InvalidOperationException(candidates.Count > 0
-            ? $"'{message}' is sent by {(other == OnboardApiRole.Service ? "the service" : "a client")} of {iface.Name}; configure {iface.Name} with Role {other} to send it."
-            : $"{iface.Name} has no message '{message}'.");
+        if (candidates.Count == 0)
+        {
+            throw InvalidInput($"{iface.Name} has no message '{message}'.", ("connection", connection.Name));
+        }
+        throw Refused(
+            $"'{message}' is sent by {(other == OnboardApiRole.Service ? "the service" : "a client")} of {iface.Name}; configure {iface.Name} with Role {other} to send it.",
+            ("connection", connection.Name), ("role", other.ToString()));
     }
+
+    // Typed failures (#9): Bowire maps Refused to FAILED_PRECONDITION and
+    // InvalidInput to INVALID_ARGUMENT, and a channel answers either with
+    // sendRejected and stays open.
+    private static BowireInvocationException Refused(string message, params (string Key, string Value)[] details)
+        => new(BowireInvocationFailure.Refused, message, Details(details));
+
+    private static BowireInvocationException InvalidInput(string message, params (string Key, string Value)[] details)
+        => new(BowireInvocationFailure.InvalidInput, message, Details(details));
+
+    private static Dictionary<string, string> Details((string Key, string Value)[] details)
+        => details.ToDictionary(d => d.Key, d => d.Value, StringComparer.Ordinal);
 
     private async Task SendAsync(OnboardApiConnection connection, OnboardApiEndpointConfig config, string message, string json)
     {
         CheckSendable(connection, config, message);
         var endpoint = _endpoints!.Get(connection, config);
-        var args = OnboardApiMessageCodec.ToArguments(endpoint.Sendable(message)!, json);
+        object?[] args;
+        try
+        {
+            args = OnboardApiMessageCodec.ToArguments(endpoint.Sendable(message)!, json);
+        }
+        catch (ArgumentException ex)
+        {
+            // The codec names the field; the parameter suffix ArgumentException adds is noise to a user.
+            var reason = ex.ParamName is null ? ex.Message : ex.Message.Replace($" (Parameter '{ex.ParamName}')", "", StringComparison.Ordinal);
+            throw new BowireInvocationException(BowireInvocationFailure.InvalidInput, reason,
+                Details([("connection", connection.Name)]), ex);
+        }
         await endpoint.SendAsync(message, args).ConfigureAwait(false);
         // The audit line for every send: what went where, and how much — never the payload.
         var bytes = Encoding.UTF8.GetByteCount(json);

@@ -7,6 +7,8 @@ using Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
+using Kuestenlogik.Bowire.Invocation;
+
 namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Tests;
 
 /// <summary>
@@ -137,9 +139,9 @@ public sealed class ReviewFindingTests
     public async Task Invoke_Refused_CreatesNoEndpoint()
     {
         await using var off = Plugin(allowSend: false);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => off.InvokeAsync(Url, "FakeStick", "ReportAxis", [Axis], false, null, Ct));
+        await Assert.ThrowsAsync<BowireInvocationException>(() => off.InvokeAsync(Url, "FakeStick", "ReportAxis", [Axis], false, null, Ct));
         await using var on = Plugin(allowSend: true);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => on.InvokeAsync(Url, "FakeStick", "CmdCalibrate", ["{}"], false, null, Ct));
+        await Assert.ThrowsAsync<BowireInvocationException>(() => on.InvokeAsync(Url, "FakeStick", "CmdCalibrate", ["{}"], false, null, Ct));
 
         Assert.Equal(0, (int)State("CreatedCount", _name)!);
     }
