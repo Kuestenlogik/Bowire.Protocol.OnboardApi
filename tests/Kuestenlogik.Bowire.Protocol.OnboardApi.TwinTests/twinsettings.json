@@ -9,6 +9,7 @@
     "ZoomLevel": 5.0,
     "ZoomRestore": 0.0,
     "QuietSeconds": 3,
+    "DroneKeyPrefix": "Drone_",
     "LoopbackDomainId": 77
   }
 }

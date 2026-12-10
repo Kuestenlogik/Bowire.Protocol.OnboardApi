@@ -73,9 +73,52 @@ public sealed class TwinFlightTests
     private static double Distance(List<double> a, List<double> b)
         => a.Count != b.Count ? double.PositiveInfinity : a.Zip(b, (x, y) => Math.Abs(x - y)).DefaultIfEmpty(0).Max();
 
-    /// <summary>KeyId and the numbers of the PositionList of a ReportPositions frame.</summary>
-    private static (string Key, List<double> Position) Position(JsonElement frame)
-        => (frame.GetProperty("KeyId").ToString(), Numbers(frame.GetProperty("PositionList")));
+    /// <summary>
+    /// KeyId, the coordinates (every number of the PositionList except its
+    /// Timestamp and Uncertainty) and the time the position was valid, in
+    /// seconds since the epoch, of a ReportPositions frame.
+    /// </summary>
+    private static (string Key, List<double> Position, double? Time) Position(JsonElement frame)
+    {
+        var list = frame.GetProperty("PositionList");
+        var coordinates = new List<double>();
+        void Walk(JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.Number: coordinates.Add(e.GetDouble()); break;
+                case JsonValueKind.Object:
+                    foreach (var p in e.EnumerateObject())
+                        if (p.Name is not ("Timestamp" or "Uncertainty")) Walk(p.Value);
+                    break;
+                case JsonValueKind.Array: foreach (var item in e.EnumerateArray()) Walk(item); break;
+            }
+        }
+        Walk(list);
+        var stamp = Find(list, "Timestamp") is { } t ? Numbers(t) : [];
+        double? time = stamp.Count >= 2 ? stamp[0] + stamp[1] / 1e9 : stamp.Count == 1 ? stamp[0] : null;
+        return (frame.GetProperty("KeyId").ToString(), coordinates, time);
+    }
+
+    /// <summary>
+    /// The next position of the twin's drone: a frame whose KeyId starts with
+    /// the configured prefix and that was valid after <paramref name="since"/>.
+    /// The datamodel says KeyId identifies the moving entity; the twin sends a
+    /// new KeyId with every frame (2819 frames, 2819 keys on 2026-12-10) and
+    /// replays an old sample to a new subscriber, so neither the whole key nor
+    /// the first frame can be trusted (#13).
+    /// </summary>
+    private static async Task<(string Key, List<double> Position)> NextDroneAsync(Twin twin, Frames frames, double since)
+    {
+        var prefix = twin.Settings.GetValue<string>("DroneKeyPrefix") ?? "";
+        while (true)
+        {
+            var (key, position, time) = Position(await frames.NextAsync(twin.Deadline));
+            if (key.StartsWith(prefix, StringComparison.Ordinal) && (time is null || time >= since)) return (key, position);
+        }
+    }
+
+    private static double Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 
     private static string Show(List<double> numbers)
         => "[" + string.Join(", ", numbers.Select(n => n.ToString("0.###", CultureInfo.InvariantCulture))) + "]";
@@ -86,23 +129,23 @@ public sealed class TwinFlightTests
     /// </summary>
     private static async Task<(string Key, List<double> Position)> Climb(Twin twin, Frames frames)
     {
-        var first = new Dictionary<string, List<double>>(StringComparer.Ordinal);
+        var since = Now();
         var min = twin.Settings.GetValue<double>("MinMovement");
         using var release = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var stick = Deflect(twin, UpDown, twin.Settings.GetValue<double>("AxisValue"), release.Token);
         try
         {
             using var deadline = new CancellationTokenSource(twin.Deadline);
+            List<double>? start = null;
             while (true)
             {
+                var (key, position) = await NextDroneAsync(twin, frames, since);
+                start ??= position;
                 Assert.False(deadline.IsCancellationRequested,
-                    $"No entity moved by {min} within {twin.Deadline.TotalSeconds:0} s. Seen: "
-                    + string.Join("; ", first.Select(f => $"{f.Key} {Show(f.Value)}")));
-                var (key, position) = Position(await frames.NextAsync(twin.Deadline));
-                if (!first.TryGetValue(key, out var start)) { first[key] = position; continue; }
+                    $"The drone did not move by {min} within {twin.Deadline.TotalSeconds:0} s: {Show(start)} -> {Show(position)}");
                 if (Distance(start, position) >= min)
                 {
-                    Note($"'{key}' moved {Show(start)} -> {Show(position)}");
+                    Note($"The drone moved {Show(start)} -> {Show(position)}");
                     return (key, position);
                 }
             }
@@ -141,7 +184,7 @@ public sealed class TwinFlightTests
         var quiet = TimeSpan.FromSeconds(twin.Settings.GetValue<double>("QuietSeconds"));
         try
         {
-            var (key, previous) = await Climb(twin, frames); // the stick is released here, no zero sent
+            var (_, previous) = await Climb(twin, frames); // the stick is released here, no zero sent
             var moving = 0;
             var watched = 0;
             // Other entities keep reporting; the drone is silent when none of
@@ -151,19 +194,19 @@ public sealed class TwinFlightTests
             {
                 if (sinceOwn.Elapsed >= quiet || await frames.TryNextAsync(quiet - sinceOwn.Elapsed) is not { } frame)
                 {
-                    Note($"Without further reports '{key}' went silent after {watched} frames ({moving} still moving): the twin falls back to zero and reports only changes.");
+                    Note($"Without further reports the drone went silent after {watched} frames ({moving} still moving): the twin falls back to zero and reports only changes.");
                     return;
                 }
-                var (k, p) = Position(frame);
-                if (k != key) continue;
+                var (k, p, _) = Position(frame);
+                if (!k.StartsWith(twin.Settings.GetValue<string>("DroneKeyPrefix") ?? "", StringComparison.Ordinal)) continue;
                 sinceOwn.Restart();
                 watched++;
                 if (Distance(previous, p) > still) moving++;
                 previous = p;
             }
             Note(moving < watched / 2
-                ? $"Without further reports '{key}' stopped: {moving} of {watched} frames still moved. The twin falls back to zero (or decays)."
-                : $"Without further reports '{key}' kept moving: {moving} of {watched} frames moved. The twin holds the last axis value.");
+                ? $"Without further reports the drone stopped: {moving} of {watched} frames still moved. The twin falls back to zero (or decays)."
+                : $"Without further reports the drone kept moving: {moving} of {watched} frames moved. The twin holds the last axis value.");
         }
         finally
         {
