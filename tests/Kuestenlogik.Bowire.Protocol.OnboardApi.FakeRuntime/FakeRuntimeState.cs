@@ -24,7 +24,7 @@ namespace onboardapidotnet
 
         public static int Members(string name) => FakeBus.Members(name);
 
-        public static int LostCallbacks => FakeBus.LostCallbacks;
+        public static int LostCallbacks(string name) => FakeBus.LostCallbacks(name);
 
         /// <summary>The next create with <paramref name="name"/> throws, as a runtime whose network is not up yet.</summary>
         public static void FailNextCreate(string name)

@@ -106,7 +106,13 @@ public sealed class EndpointTests : IAsyncDisposable
     public async Task Callbacks_OnRuntimeThreads_WhileSubscribersComeAndGo_NoUnobservedException()
     {
         var unobserved = 0;
-        void Count(object? s, UnobservedTaskExceptionEventArgs e) => Interlocked.Increment(ref unobserved);
+        // The event is process-wide and other tests run in parallel: count
+        // only what the endpoint's own code left unobserved.
+        void Count(object? s, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.StackTrace?.Contains("Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime", StringComparison.Ordinal) == true))
+                Interlocked.Increment(ref unobserved);
+        }
         TaskScheduler.UnobservedTaskException += Count;
         try
         {

@@ -28,10 +28,13 @@ namespace onboardapidotnet
             public WeakReference<object> Callbacks = null!;
         }
 
-        private static int s_lostCallbacks;
+        private static readonly Dictionary<string, int> Lost = new Dictionary<string, int>();
 
-        /// <summary>Deliveries that found their callbacks collected: a crash on a real runtime.</summary>
-        public static int LostCallbacks => Volatile.Read(ref s_lostCallbacks);
+        /// <summary>Deliveries to <paramref name="name"/> that found their callbacks collected: a crash on a real runtime.</summary>
+        public static int LostCallbacks(string name)
+        {
+            lock (Gate) return Lost.TryGetValue(name, out var n) ? n : 0;
+        }
 
         /// <summary>Members of an instance name on the bus.</summary>
         public static int Members(string name)
@@ -56,7 +59,7 @@ namespace onboardapidotnet
                     if (e.Domain == domain && e.Interface == iface && e.Name == name && e.IsService == toServices)
                     {
                         if (e.Callbacks.TryGetTarget(out var target)) targets.Add(target);
-                        else Interlocked.Increment(ref s_lostCallbacks);
+                        else Lost[name] = (Lost.TryGetValue(name, out var n) ? n : 0) + 1;
                     }
             }
             foreach (var target in targets)

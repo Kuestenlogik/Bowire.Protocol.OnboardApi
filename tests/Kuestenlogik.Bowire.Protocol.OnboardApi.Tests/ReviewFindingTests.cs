@@ -30,9 +30,7 @@ public sealed class ReviewFindingTests
     {
         var type = CatalogueTests.FakeCatalogue()[0].Messages[0].Parameters[0].Member.DeclaringType!.Assembly
             .GetType("onboardapidotnet.FakeRuntimeState", throwOnError: true)!;
-        return args.Length == 0 && type.GetProperty(member) is { } property
-            ? property.GetValue(null)
-            : type.GetMethod(member)!.Invoke(null, args);
+        return type.GetMethod(member)!.Invoke(null, args);
     }
 
     private static OnboardApiMessage Message(string iface, string name)
@@ -76,11 +74,11 @@ public sealed class ReviewFindingTests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-        var lost = (int)State("LostCallbacks")!;
+        var lost = (int)State("LostCallbacks", _name)!;
 
         await service.SendAsync("ReportAxis", OnboardApiMessageCodec.ToArguments(service.Sendable("ReportAxis")!, Axis));
 
-        Assert.Equal(lost, (int)State("LostCallbacks")!);
+        Assert.Equal(lost, (int)State("LostCallbacks", _name)!);
         GC.KeepAlive(client);
     }
 
