@@ -1,6 +1,7 @@
 {
   "TwinTests": {
     "DeadlineSeconds": 20,
-    "FramesToWatchWithoutReports": 60
+    "FramesToWatchWithoutReports": 60,
+    "LoopbackDomainId": 77
   }
 }
