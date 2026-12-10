@@ -21,11 +21,15 @@ internal sealed class Twin : IAsyncDisposable
 {
     public const string Url = "onboardapi://twin";
 
-    private Twin(TimeSpan deadline, int framesWithoutReports)
+    private Twin(TimeSpan deadline, int framesWithoutReports, IConfiguration settings)
     {
         Deadline = deadline;
         FramesWithoutReports = framesWithoutReports;
+        Settings = settings;
     }
+
+    /// <summary>The <c>TwinTests</c> section of twinsettings.json.</summary>
+    public IConfiguration Settings { get; }
 
     public BowireOnboardApiProtocol Plugin { get; } = new();
 
@@ -53,7 +57,8 @@ internal sealed class Twin : IAsyncDisposable
             .Build();
         var twin = new Twin(
             TimeSpan.FromSeconds(configuration.GetValue<int>("TwinTests:DeadlineSeconds")),
-            configuration.GetValue<int>("TwinTests:FramesToWatchWithoutReports"));
+            configuration.GetValue<int>("TwinTests:FramesToWatchWithoutReports"),
+            configuration.GetSection("TwinTests"));
         try
         {
             twin.Plugin.Initialize(new ServiceCollection().AddSingleton<IConfiguration>(configuration).BuildServiceProvider());
@@ -92,7 +97,7 @@ internal sealed class Twin : IAsyncDisposable
     {
         var endpoint = Endpoint(service);
         var before = endpoint.SubscriberCount(message);
-        var frames = new Frames(token => Plugin.InvokeStreamAsync(Url, service, message, [], false, null, token), ct);
+        var frames = new Frames(token => Plugin.InvokeStreamAsync(Url, service, message, [], false, null, token), ct, $"{service}.{message}");
         await Task.WhenAny(endpoint.SubscriberCountReached(message, before + 1), frames.First).WaitAsync(ct);
         if (frames.First.IsFaulted) await frames.First;
         return frames;
@@ -125,8 +130,11 @@ internal sealed class Frames : IAsyncDisposable
     private Task<bool>? _first;
     private Task<bool> _pending;
 
-    public Frames(Func<CancellationToken, IAsyncEnumerable<string>> open, CancellationToken ct)
+    private readonly string _name;
+
+    public Frames(Func<CancellationToken, IAsyncEnumerable<string>> open, CancellationToken ct, string name = "the stream")
     {
+        _name = name;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _inner = open(_cts.Token).GetAsyncEnumerator(_cts.Token);
         _first = _inner.MoveNextAsync().AsTask();
@@ -140,7 +148,40 @@ internal sealed class Frames : IAsyncDisposable
     public async Task<JsonElement> NextAsync(TimeSpan deadline)
     {
         _pending = Interlocked.Exchange(ref _first, null) ?? _inner.MoveNextAsync().AsTask();
-        Assert.True(await _pending.WaitAsync(deadline), "The stream ended.");
+        bool more;
+        try
+        {
+            more = await _pending.WaitAsync(deadline);
+        }
+        catch (TimeoutException)
+        {
+            // The twin's README documents what it receives, not what it
+            // reports: a missing report is a finding, named as such.
+            Assert.Fail($"No {_name} frame within {deadline.TotalSeconds:0} s. Does the twin report it, and is it on the same domain?");
+            throw;
+        }
+        Assert.True(more, $"{_name} ended.");
+        using var doc = JsonDocument.Parse(_inner.Current);
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>
+    /// The next frame, or <c>null</c> when none arrives within
+    /// <paramref name="quiet"/>: for observing that the twin went silent.
+    /// The read in flight is kept for the next call.
+    /// </summary>
+    public async Task<JsonElement?> TryNextAsync(TimeSpan quiet)
+    {
+        _pending = Interlocked.Exchange(ref _first, null) ?? _inner.MoveNextAsync().AsTask();
+        using var timer = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var silence = Task.Delay(quiet, timer.Token);
+        if (await Task.WhenAny(_pending, silence) != _pending)
+        {
+            _first = _pending;
+            return null;
+        }
+        await timer.CancelAsync();
+        Assert.True(await _pending, $"{_name} ended.");
         using var doc = JsonDocument.Parse(_inner.Current);
         return doc.RootElement.Clone();
     }

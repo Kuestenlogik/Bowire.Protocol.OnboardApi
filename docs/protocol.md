@@ -67,7 +67,13 @@ $env:BOWIRE_ONBOARDAPI_TWIN = "1"   # with the twin running and EnableApplicatio
 dotnet test --project tests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests
 ```
 
-The catalogue tests need only the runtime. The flight tests wait on the twin's own reports, bounded by `TwinTests:DeadlineSeconds` in `twinsettings.json`.
+The catalogue and loopback tests need only the runtime. The flight tests wait on the twin's own reports, bounded by `TwinTests:DeadlineSeconds` in `twinsettings.json`:
+
+- the drone test deflects the up axis (3) at `AxisReportIntervalMs`, as a joystick reports while it is held, until a reported position has moved by `MinMovement`;
+- the zoom test sets `ZoomLevel` and waits for `ReportCameraStatus` with that `ZoomState.Level`;
+- the gimbal test turns the yaw by 10° and waits for `ReportAxisRotations`.
+
+The twin's README documents what the twin receives, not what it reports. A test that sees no report fails naming the stream it waited on.
 
 ### Open points
 

@@ -1,15 +1,18 @@
 // Copyright 2026 Küstenlogik
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Configuration;
 
 namespace Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests;
 
 /// <summary>
 /// The twin flies, zooms and turns its gimbal from Bowire's sends, and
-/// reports back. Every wait is a handshake on the twin's own reports, bounded
-/// by <c>TwinTests:DeadlineSeconds</c>.
+/// reports back. Every wait is bounded by <c>TwinTests:DeadlineSeconds</c>.
+/// The twin's README documents what it receives (axes 0–6, rotations, zoom
+/// 0–7), not what it reports: a test that sees no report fails saying so.
 /// </summary>
 public sealed class TwinFlightTests
 {
@@ -17,6 +20,9 @@ public sealed class TwinFlightTests
     private const string Positions = "CoordinateFrame";
     private const string Camera = "Camera";
     private const string Mount = "MultiMount";
+
+    // README: 0 left/right, 1 forward/backward, 2 yaw, 3 down/up.
+    private const int UpDown = 3;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -29,36 +35,82 @@ public sealed class TwinFlightTests
     private static Task Axis(Twin twin, int index, double value)
         => twin.SendAsync(Stick, "ReportAxis", twin.Json(Stick, "ReportAxis", (uint)index, value, false), Ct);
 
-    /// <summary>The reported entity (the first parameter, KeyId) and its positions.</summary>
-    private static (string Key, string Position) Position(JsonElement frame)
+    /// <summary>
+    /// A joystick reports its axes at a steady rate while it is deflected;
+    /// this plays one until <paramref name="release"/> is cancelled.
+    /// </summary>
+    private static async Task Deflect(Twin twin, int index, double value, CancellationToken release)
     {
-        var props = frame.EnumerateObject().ToList();
-        return (props[0].Value.ToString(), props[1].Value.GetRawText());
-    }
-
-    /// <summary>Reads frames until one entity reports the same position twice in a row, and returns it.</summary>
-    private static async Task<(string Key, string Position)> Stationary(Frames frames, Twin twin)
-    {
-        var last = new Dictionary<string, string>(StringComparer.Ordinal);
-        using var deadline = new CancellationTokenSource(twin.Deadline);
-        while (true)
+        using var rate = new PeriodicTimer(TimeSpan.FromMilliseconds(twin.Settings.GetValue<int>("AxisReportIntervalMs")));
+        try
         {
-            deadline.Token.ThrowIfCancellationRequested();
-            var (key, position) = Position(await frames.NextAsync(twin.Deadline));
-            if (last.TryGetValue(key, out var before) && before == position) return (key, position);
-            last[key] = position;
+            do await Axis(twin, index, value);
+            while (await rate.WaitForNextTickAsync(release));
+        }
+        catch (OperationCanceledException) when (release.IsCancellationRequested)
+        {
         }
     }
 
-    /// <summary>The next position of <paramref name="key"/> that differs from <paramref name="position"/>.</summary>
-    private static async Task<string> Moved(Frames frames, Twin twin, string key, string position)
+    /// <summary>Every number in a frame part, in document order.</summary>
+    private static List<double> Numbers(JsonElement element)
     {
-        using var deadline = new CancellationTokenSource(twin.Deadline);
-        while (true)
+        var numbers = new List<double>();
+        void Walk(JsonElement e)
         {
-            deadline.Token.ThrowIfCancellationRequested();
-            var (k, p) = Position(await frames.NextAsync(twin.Deadline));
-            if (k == key && p != position) return p;
+            switch (e.ValueKind)
+            {
+                case JsonValueKind.Number: numbers.Add(e.GetDouble()); break;
+                case JsonValueKind.Object: foreach (var p in e.EnumerateObject()) Walk(p.Value); break;
+                case JsonValueKind.Array: foreach (var i in e.EnumerateArray()) Walk(i); break;
+            }
+        }
+        Walk(element);
+        return numbers;
+    }
+
+    /// <summary>The largest change of any coordinate; infinite when the shape changed.</summary>
+    private static double Distance(List<double> a, List<double> b)
+        => a.Count != b.Count ? double.PositiveInfinity : a.Zip(b, (x, y) => Math.Abs(x - y)).DefaultIfEmpty(0).Max();
+
+    /// <summary>KeyId and the numbers of the PositionList of a ReportPositions frame.</summary>
+    private static (string Key, List<double> Position) Position(JsonElement frame)
+        => (frame.GetProperty("KeyId").ToString(), Numbers(frame.GetProperty("PositionList")));
+
+    private static string Show(List<double> numbers)
+        => "[" + string.Join(", ", numbers.Select(n => n.ToString("0.###", CultureInfo.InvariantCulture))) + "]";
+
+    /// <summary>
+    /// Deflects the up axis until some reported entity has moved by
+    /// <c>MinMovement</c> from where it was first seen; returns that entity.
+    /// </summary>
+    private static async Task<(string Key, List<double> Position)> Climb(Twin twin, Frames frames)
+    {
+        var first = new Dictionary<string, List<double>>(StringComparer.Ordinal);
+        var min = twin.Settings.GetValue<double>("MinMovement");
+        using var release = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var stick = Deflect(twin, UpDown, twin.Settings.GetValue<double>("AxisValue"), release.Token);
+        try
+        {
+            using var deadline = new CancellationTokenSource(twin.Deadline);
+            while (true)
+            {
+                Assert.False(deadline.IsCancellationRequested,
+                    $"No entity moved by {min} within {twin.Deadline.TotalSeconds:0} s. Seen: "
+                    + string.Join("; ", first.Select(f => $"{f.Key} {Show(f.Value)}")));
+                var (key, position) = Position(await frames.NextAsync(twin.Deadline));
+                if (!first.TryGetValue(key, out var start)) { first[key] = position; continue; }
+                if (Distance(start, position) >= min)
+                {
+                    Note($"'{key}' moved {Show(start)} -> {Show(position)}");
+                    return (key, position);
+                }
+            }
+        }
+        finally
+        {
+            await release.CancelAsync();
+            await stick;
         }
     }
 
@@ -67,108 +119,108 @@ public sealed class TwinFlightTests
     {
         await using var twin = await Twin.OpenAsync();
         await using var frames = await twin.SubscribeAsync(Positions, "ReportPositions", Ct);
-        var (key, still) = await Stationary(frames, twin);
-
         try
         {
-            await Axis(twin, 1, 0.5); // forward
-            var moved = await Moved(frames, twin, key, still);
-            Note($"Drone '{key}' moved: {still} -> {moved}");
+            await Climb(twin, frames);
         }
         finally
         {
-            await Axis(twin, 1, 0);
+            await Axis(twin, UpDown, 0);
         }
     }
 
-    // Open point (b) of slice 1: after one report and no more, does the twin
-    // hold the last axis value or fall back to zero? It passes either way
-    // and states which; slice 2's dead man needs the answer.
+    // Open point (b) of slice 1: when the stick stops reporting, does the
+    // twin hold the last axis value or fall back to zero? It passes either
+    // way and states which; slice 2's dead man needs the answer.
     [Fact]
     public async Task Stick_NoFurtherReports_HoldOrFallBackIsRecorded()
     {
         await using var twin = await Twin.OpenAsync();
         await using var frames = await twin.SubscribeAsync(Positions, "ReportPositions", Ct);
-        var (key, still) = await Stationary(frames, twin);
-
+        var still = twin.Settings.GetValue<double>("StillMovement");
+        var quiet = TimeSpan.FromSeconds(twin.Settings.GetValue<double>("QuietSeconds"));
         try
         {
-            await Axis(twin, 0, 0.5); // one report to the right, then silence
-            var previous = await Moved(frames, twin, key, still);
-            var changes = 0;
+            var (key, previous) = await Climb(twin, frames); // the stick is released here, no zero sent
+            var moving = 0;
             var watched = 0;
             while (watched < twin.FramesWithoutReports)
             {
-                var (k, p) = Position(await frames.NextAsync(twin.Deadline));
+                if (await frames.TryNextAsync(quiet) is not { } frame)
+                {
+                    Note($"Without further reports '{key}' went silent after {watched} frames ({moving} still moving): the twin falls back to zero and reports only changes.");
+                    return;
+                }
+                var (k, p) = Position(frame);
                 if (k != key) continue;
                 watched++;
-                if (p != previous) changes++;
+                if (Distance(previous, p) > still) moving++;
                 previous = p;
             }
-            var lastHalfStill = changes < twin.FramesWithoutReports / 2;
-            Note(lastHalfStill
-                ? $"Without further reports the drone stopped: {changes} of {watched} frames still moved. The twin falls back to zero (or decays)."
-                : $"Without further reports the drone kept moving: {changes} of {watched} frames moved. The twin holds the last axis value.");
+            Note(moving < watched / 2
+                ? $"Without further reports '{key}' stopped: {moving} of {watched} frames still moved. The twin falls back to zero (or decays)."
+                : $"Without further reports '{key}' kept moving: {moving} of {watched} frames moved. The twin holds the last axis value.");
         }
         finally
         {
-            await Axis(twin, 0, 0);
+            await Axis(twin, UpDown, 0);
         }
     }
 
-    /// <summary>The first number under a property named <paramref name="name"/>, at any depth, or <c>null</c>.</summary>
-    private static double? Find(JsonElement element, string name)
+    /// <summary>The first object under a property named <paramref name="name"/>, at any depth.</summary>
+    private static JsonElement? Find(JsonElement element, string name)
     {
-        switch (element.ValueKind)
+        if (element.ValueKind == JsonValueKind.Object)
         {
-            case JsonValueKind.Object:
-                foreach (var p in element.EnumerateObject())
-                {
-                    if (p.Name == name)
-                    {
-                        var v = p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() > 0 ? p.Value[0] : p.Value;
-                        if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
-                    }
-                    if (Find(p.Value, name) is { } found) return found;
-                }
-                return null;
-            case JsonValueKind.Array:
-                foreach (var item in element.EnumerateArray())
-                    if (Find(item, name) is { } found) return found;
-                return null;
-            default:
-                return null;
+            foreach (var p in element.EnumerateObject())
+            {
+                if (p.Name == name) return p.Value;
+                if (Find(p.Value, name) is { } found) return found;
+            }
         }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+                if (Find(item, name) is { } found) return found;
+        }
+        return null;
     }
 
+    // The datamodel puts the zoom into CameraStatusType.ZoomState.Level.
     [Fact]
     public async Task Camera_ConfigZoomLevel_IsReported()
     {
         await using var twin = await Twin.OpenAsync();
         await using var frames = await twin.SubscribeAsync(Camera, "ReportCameraStatus", Ct);
-
+        var target = twin.Settings.GetValue<double>("ZoomLevel");
+        var seen = new List<string>();
         try
         {
-            await twin.SendAsync(Camera, "ConfigZoomLevel", twin.Json(Camera, "ConfigZoomLevel", 3.0), Ct);
+            await twin.SendAsync(Camera, "ConfigZoomLevel", twin.Json(Camera, "ConfigZoomLevel", target), Ct);
             using var deadline = new CancellationTokenSource(twin.Deadline);
-            double? zoom;
-            do
+            while (true)
             {
-                deadline.Token.ThrowIfCancellationRequested();
-                zoom = Find(await frames.NextAsync(twin.Deadline), "ZoomLevel");
+                Assert.False(deadline.IsCancellationRequested,
+                    $"No ReportCameraStatus with ZoomState.Level {target} within {twin.Deadline.TotalSeconds:0} s. Levels seen: {string.Join(", ", seen)}");
+                var frame = await frames.NextAsync(twin.Deadline);
+                var level = Find(frame, "ZoomState") is { } state && Find(state, "Level") is { } l ? Numbers(l).FirstOrDefault(double.NaN) : double.NaN;
+                seen.Add(level.ToString("0.###", CultureInfo.InvariantCulture));
+                if (Math.Abs(level - target) < 0.05)
+                {
+                    Note($"Camera reports ZoomState.Level {level}");
+                    return;
+                }
             }
-            while (zoom is null || Math.Abs(zoom.Value - 3.0) > 0.05);
-            Note($"Camera reports ZoomLevel {zoom}");
         }
         finally
         {
-            await twin.SendAsync(Camera, "ConfigZoomLevel", twin.Json(Camera, "ConfigZoomLevel", 0.0), Ct);
+            await twin.SendAsync(Camera, "ConfigZoomLevel", twin.Json(Camera, "ConfigZoomLevel", twin.Settings.GetValue<double>("ZoomRestore")), Ct);
         }
     }
 
     // The documentation's prefix table puts NotifyAxisRotations client to
-    // service: Bowire, as a MultiMount client, turns the gimbal with it, and
-    // the twin reports the rotations back with ReportAxisRotations.
+    // service: Bowire, as a MultiMount client, turns the gimbal with it
+    // (README: relative angles); the twin may report the rotations back.
     [Fact]
     public async Task MultiMount_NotifyAxisRotations_IsReportedBack()
     {

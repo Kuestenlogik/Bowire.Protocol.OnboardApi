@@ -2,6 +2,13 @@
   "TwinTests": {
     "DeadlineSeconds": 20,
     "FramesToWatchWithoutReports": 60,
+    "AxisValue": 0.5,
+    "AxisReportIntervalMs": 100,
+    "MinMovement": 0.5,
+    "StillMovement": 0.01,
+    "ZoomLevel": 5.0,
+    "ZoomRestore": 0.0,
+    "QuietSeconds": 3,
     "LoopbackDomainId": 77
   }
 }
