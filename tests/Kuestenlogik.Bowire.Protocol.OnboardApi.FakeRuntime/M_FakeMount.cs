@@ -119,6 +119,7 @@ namespace onboardapidotnet
         private readonly M_FakeMount_ServiceSender _sender;
         private M_FakeMount_Service(int domainId, string name, M_FakeMount_IService callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeMount", name, isService: true, callbacks);
             _sender = new M_FakeMount_ServiceSender(domainId, name);
         }
@@ -137,6 +138,7 @@ namespace onboardapidotnet
         private readonly M_FakeMount_ClientSender _sender;
         private M_FakeMount_Client(int domainId, string name, M_FakeMount_IClient callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeMount", name, isService: false, callbacks);
             _sender = new M_FakeMount_ClientSender(domainId, name);
         }

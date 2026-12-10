@@ -11,10 +11,18 @@ namespace onboardapidotnet
     }
 
 
+    /// <summary>A C++-style enum that does not start at zero.</summary>
+    public enum M_FakeCamera_ModeType
+    {
+        Day = 1,
+        Night = 2,
+    }
+
     /// <summary>What a camera service receives.</summary>
     public abstract class M_FakeCamera_IService
     {
         public virtual void ConfigZoomLevel(M_FakeCamera_ZoomLevelType Level) { }
+        public virtual void CmdSetMode(M_FakeCamera_ModeType Mode, string Label) { }
     }
 
     /// <summary>What a camera client receives.</summary>
@@ -39,6 +47,13 @@ namespace onboardapidotnet
 
         public void ConfigZoomLevel(M_FakeCamera_ZoomLevelType Level)
             => FakeBus.Deliver(_domain, "FakeCamera", _name, toServices: true, c => ((M_FakeCamera_IService)c).ConfigZoomLevel(Level));
+
+        /// <summary>Like a wrapper around std::string, a null label is refused.</summary>
+        public void CmdSetMode(M_FakeCamera_ModeType Mode, string Label)
+        {
+            if (Label is null) throw new ArgumentNullException(nameof(Label), "null string");
+            FakeBus.Deliver(_domain, "FakeCamera", _name, toServices: true, c => ((M_FakeCamera_IService)c).CmdSetMode(Mode, Label));
+        }
     }
 
     public sealed class M_FakeCamera_Service : IDisposable
@@ -47,6 +62,7 @@ namespace onboardapidotnet
         private readonly M_FakeCamera_ServiceSender _sender;
         private M_FakeCamera_Service(int domainId, string name, M_FakeCamera_IService callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeCamera", name, isService: true, callbacks);
             _sender = new M_FakeCamera_ServiceSender(domainId, name);
         }
@@ -65,6 +81,7 @@ namespace onboardapidotnet
         private readonly M_FakeCamera_ClientSender _sender;
         private M_FakeCamera_Client(int domainId, string name, M_FakeCamera_IClient callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeCamera", name, isService: false, callbacks);
             _sender = new M_FakeCamera_ClientSender(domainId, name);
         }

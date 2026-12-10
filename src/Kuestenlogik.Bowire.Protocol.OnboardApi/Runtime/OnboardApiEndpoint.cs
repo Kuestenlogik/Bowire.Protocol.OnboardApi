@@ -16,7 +16,7 @@ namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Runtime;
 /// message, each with a bounded buffer that drops the oldest frame when the
 /// subscriber falls behind.
 /// </summary>
-internal sealed class OnboardApiEndpoint : IAsyncDisposable
+internal sealed class OnboardApiEndpoint : IAsyncDisposable, IDisposable
 {
     private const int BufferSize = 256;
 
@@ -24,6 +24,11 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable
     private readonly OnboardApiDirection _sends;
     private readonly object _handle;
     private readonly object _sender;
+
+    // The runtime's create gets the callbacks but need not keep them alive
+    // (a wrapper may pass only a native pointer on): the endpoint does, for
+    // as long as the runtime may call them.
+    private readonly object _callbacks;
     private readonly ConcurrentDictionary<Guid, Subscriber> _subscribers = new();
     private readonly ConcurrentDictionary<string, OnboardApiMessage> _received;
     private readonly List<(string Message, int Count, TaskCompletionSource Reached)> _waits = [];
@@ -51,11 +56,19 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable
         }
         var create = side.GetMethod("create", BindingFlags.Public | BindingFlags.Static, [typeof(int), typeof(string), callbacks])
             ?? throw new InvalidOperationException($"M_{iface.Name}_{side.Name} has no create(int, string, {callbacks.Name}).");
-        var sink = OnboardApiCallbackFactory.Create(callbacks, OnMessage);
-        _handle = Unwrap(() => create.Invoke(null, [domainId, config.InstanceName, sink]))
+        _callbacks = OnboardApiCallbackFactory.Create(callbacks, OnMessage);
+        _handle = Unwrap(() => create.Invoke(null, [domainId, config.InstanceName, _callbacks]))
             ?? throw new InvalidOperationException($"{side.Name}.create returned nothing.");
-        _sender = Unwrap(() => side.GetMethod("send", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)!.Invoke(_handle, null))
-            ?? throw new InvalidOperationException($"{side.Name}.send() returned nothing.");
+        try
+        {
+            _sender = Unwrap(() => side.GetMethod("send", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)!.Invoke(_handle, null))
+                ?? throw new InvalidOperationException($"{side.Name}.send() returned nothing.");
+        }
+        catch
+        {
+            (_handle as IDisposable)?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The interface's name.</summary>
@@ -162,16 +175,21 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         foreach (var subscriber in _subscribers.Values) subscriber.Frames.Writer.TryComplete();
-        switch (_handle)
-        {
-            case IAsyncDisposable asyncDisposable: await asyncDisposable.DisposeAsync().ConfigureAwait(false); break;
-            case IDisposable disposable: disposable.Dispose(); break;
-            default: break; // The runtime documents no shutdown; the reference is dropped (R4).
-        }
+        // The runtime's clients and services are IDisposable; the callbacks
+        // stay referenced until here, after the runtime has let them go.
+        (_handle as IDisposable)?.Dispose();
+        GC.KeepAlive(_callbacks);
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>The runtime's own exception instead of reflection's wrapper.</summary>

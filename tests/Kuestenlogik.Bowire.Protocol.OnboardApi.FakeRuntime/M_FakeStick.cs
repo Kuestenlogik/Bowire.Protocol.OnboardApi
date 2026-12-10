@@ -58,6 +58,7 @@ namespace onboardapidotnet
         private readonly M_FakeStick_ServiceSender _sender;
         private M_FakeStick_Service(int domainId, string name, M_FakeStick_IService callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeStick", name, isService: true, callbacks);
             _sender = new M_FakeStick_ServiceSender(domainId, name);
         }
@@ -76,6 +77,7 @@ namespace onboardapidotnet
         private readonly M_FakeStick_ClientSender _sender;
         private M_FakeStick_Client(int domainId, string name, M_FakeStick_IClient callbacks)
         {
+            FakeRuntimeState.OnCreate(name);
             _membership = FakeBus.Join(domainId, "FakeStick", name, isService: false, callbacks);
             _sender = new M_FakeStick_ClientSender(domainId, name);
         }

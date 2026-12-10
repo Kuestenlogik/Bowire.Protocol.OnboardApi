@@ -23,12 +23,25 @@ namespace onboardapidotnet
             public string Interface = "";
             public string Name = "";
             public bool IsService;
-            public object Callbacks = null!;
+            // Like a wrapper that passes only a native pointer on, the bus
+            // does not keep the callbacks alive: the caller must.
+            public WeakReference<object> Callbacks = null!;
+        }
+
+        private static int s_lostCallbacks;
+
+        /// <summary>Deliveries that found their callbacks collected: a crash on a real runtime.</summary>
+        public static int LostCallbacks => Volatile.Read(ref s_lostCallbacks);
+
+        /// <summary>Members of an instance name on the bus.</summary>
+        public static int Members(string name)
+        {
+            lock (Gate) return Entries.FindAll(e => e.Name == name).Count;
         }
 
         public static IDisposable Join(int domain, string iface, string name, bool isService, object callbacks)
         {
-            var entry = new Entry { Domain = domain, Interface = iface, Name = name, IsService = isService, Callbacks = callbacks };
+            var entry = new Entry { Domain = domain, Interface = iface, Name = name, IsService = isService, Callbacks = new WeakReference<object>(callbacks) };
             lock (Gate) Entries.Add(entry);
             return new Leave(entry);
         }
@@ -41,7 +54,10 @@ namespace onboardapidotnet
                 targets = new List<object>();
                 foreach (var e in Entries)
                     if (e.Domain == domain && e.Interface == iface && e.Name == name && e.IsService == toServices)
-                        targets.Add(e.Callbacks);
+                    {
+                        if (e.Callbacks.TryGetTarget(out var target)) targets.Add(target);
+                        else Interlocked.Increment(ref s_lostCallbacks);
+                    }
             }
             foreach (var target in targets)
                 ThreadPool.QueueUserWorkItem(_ => call(target));

@@ -18,8 +18,11 @@ internal static class OnboardApiMessageCodec
     private static readonly JsonSerializerOptions s_options = new()
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        NumberHandling = JsonNumberHandling.Strict,
+        // Telemetry reports "unknown" as NaN; a frame with it must still arrive.
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        // The form sends an enum by name; numbers are read too.
+        Converters = { new JsonStringEnumConverter() },
     };
 
     /// <summary>
@@ -61,8 +64,7 @@ internal static class OnboardApiMessageCodec
             var type = parameter.ParameterType;
             if (!root.TryGetProperty(name, out var value))
             {
-                args[i] = type.IsValueType ? Activator.CreateInstance(type)
-                    : type.GetConstructor(Type.EmptyTypes) is not null ? Activator.CreateInstance(type) : null;
+                args[i] = DefaultFor(type);
                 continue;
             }
             try
@@ -89,6 +91,22 @@ internal static class OnboardApiMessageCodec
             obj[parameter.Name ?? $"arg{i}"] = JsonSerializer.SerializeToNode(arguments[i], parameter.ParameterType, s_options);
         }
         return obj.ToJsonString();
+    }
+
+    /// <summary>
+    /// What a parameter the form left out stands for: the form omits an
+    /// enum's first value and an empty string, so those are what it means.
+    /// </summary>
+    private static object? DefaultFor(Type type)
+    {
+        if (type == typeof(string)) return "";
+        if (type.IsEnum)
+        {
+            var values = Enum.GetValues(type);
+            return values.Length > 0 ? values.GetValue(0) : Activator.CreateInstance(type);
+        }
+        if (type.IsValueType) return Activator.CreateInstance(type);
+        return type.GetConstructor(Type.EmptyTypes) is not null ? Activator.CreateInstance(type) : null;
     }
 
     /// <summary><c>$.Value</c> → <c>.Value</c>, <c>$</c> → empty.</summary>

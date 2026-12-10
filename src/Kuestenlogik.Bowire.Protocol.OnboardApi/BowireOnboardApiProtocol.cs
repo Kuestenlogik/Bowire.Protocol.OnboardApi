@@ -21,7 +21,7 @@ namespace Kuestenlogik.Bowire.Protocol.OnboardApi;
 /// which Bowire does not ship. A connection is reached as
 /// <c>onboardapi://{connection name}</c>.
 /// </summary>
-public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityChecks, IAsyncDisposable
+public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireSecurityChecks, IAsyncDisposable, IDisposable
 {
     /// <summary>The scheme of a connection's server URL.</summary>
     public const string Scheme = "onboardapi";
@@ -40,7 +40,8 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     public string IconSvg => """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>""";
 
     /// <inheritdoc />
-    public string Description => Status ?? "onboardapi interfaces on a DDS domain, through your own onboardapi runtime.";
+    public string Description => string.Join(" ", new[] { Status ?? "onboardapi interfaces on a DDS domain, through your own onboardapi runtime." }
+        .Concat(_options.Problems));
 
     /// <inheritdoc />
     public bool InvokeNeedsDiscovery => false;
@@ -60,6 +61,7 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
         _options = configuration is null
             ? new OnboardApiOptions(null, [])
             : OnboardApiOptions.Bind(configuration.GetSection(OnboardApiOptions.SectionName));
+        foreach (var problem in _options.Problems) LogConfigurationProblem(_logger, problem);
         if (_options.RuntimePath is null)
         {
             Status = $"No onboardapi runtime configured. Download the onboardapidotnet package from the onboardapi releases, accept its licence, and set {OnboardApiOptions.SectionName}:RuntimePath to the .nupkg or its extracted folder.";
@@ -102,9 +104,9 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     {
         ArgumentNullException.ThrowIfNull(jsonMessages);
         var clock = Stopwatch.StartNew();
-        var (connection, index, endpoint) = Resolve(serverUrl, service);
+        var (connection, config) = Resolve(serverUrl, service);
         var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
-        await SendAsync(connection, index, endpoint, message, jsonMessages.Count == 0 ? "{}" : jsonMessages[0]).ConfigureAwait(false);
+        await SendAsync(connection, config, message, jsonMessages.Count == 0 ? "{}" : jsonMessages[0]).ConfigureAwait(false);
         return new InvokeResult("{}", clock.ElapsedMilliseconds, "OK", []);
     }
 
@@ -112,9 +114,9 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     public async IAsyncEnumerable<string> InvokeStreamAsync(string serverUrl, string service, string method, List<string> jsonMessages,
         bool showInternalServices, Dictionary<string, string>? metadata = null, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var (_, _, endpoint) = Resolve(serverUrl, service);
+        var (connection, config) = Resolve(serverUrl, service);
         var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
-        await foreach (var frame in endpoint.Subscribe(message, ct).ConfigureAwait(false))
+        await foreach (var frame in _endpoints!.Get(connection, config).Subscribe(message, ct).ConfigureAwait(false))
             yield return frame;
     }
 
@@ -122,10 +124,10 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     public Task<IBowireChannel?> OpenChannelAsync(string serverUrl, string service, string method,
         bool showInternalServices, Dictionary<string, string>? metadata = null, CancellationToken ct = default)
     {
-        var (connection, index, endpoint) = Resolve(serverUrl, service);
+        var (connection, config) = Resolve(serverUrl, service);
         var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
-        CheckSendable(connection, index, endpoint, message);
-        return Task.FromResult<IBowireChannel?>(new SendChannel(json => SendAsync(connection, index, endpoint, message, json)));
+        CheckSendable(connection, config, message);
+        return Task.FromResult<IBowireChannel?>(new SendChannel(json => SendAsync(connection, config, message, json)));
     }
 
     /// <inheritdoc />
@@ -135,6 +137,9 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
         var connection = ConnectionFor(context.Target);
         return Task.FromResult(connection is null ? [] : OnboardApiSecurityChecks.For(connection));
     }
+
+    /// <inheritdoc />
+    public void Dispose() => _endpoints?.Dispose();
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -161,34 +166,43 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
         return connection is null || config is null || _endpoints is null ? null : _endpoints.Get(connection, config);
     }
 
-    private (OnboardApiConnection Connection, int Index, OnboardApiEndpoint Endpoint) Resolve(string serverUrl, string service)
+    /// <summary>The connection and endpoint configuration behind a workbench service; nothing is created yet.</summary>
+    private (OnboardApiConnection Connection, OnboardApiEndpointConfig Config) Resolve(string serverUrl, string service)
     {
         if (_endpoints is null) throw new InvalidOperationException(Status ?? "The onboardapi runtime is not loaded.");
         var connection = ConnectionFor(serverUrl) ?? throw new InvalidOperationException(
             $"No onboardapi connection is configured for '{serverUrl}'. Add one under {OnboardApiOptions.SectionName}:Connections.");
         var config = connection.Endpoints.FirstOrDefault(e => OnboardApiCatalogue.ServiceName(connection, e) == service)
             ?? throw new InvalidOperationException($"Connection '{connection.Name}' has no endpoint '{service}'.");
-        var index = _options.Connections.ToList().IndexOf(connection);
-        return (connection, index, _endpoints.Get(connection, config));
+        return (connection, config);
     }
 
-    private static void CheckSendable(OnboardApiConnection connection, int index, OnboardApiEndpoint endpoint, string message)
+    /// <summary>
+    /// Refuses a send from configuration and the catalogue alone, before any
+    /// endpoint is created: a refused send never reaches the runtime.
+    /// </summary>
+    private void CheckSendable(OnboardApiConnection connection, OnboardApiEndpointConfig config, string message)
     {
         if (!connection.AllowSend)
         {
             throw new InvalidOperationException(
-                $"Sending is off for connection '{connection.Name}'. Set {OnboardApiOptions.SectionName}:Connections:{index}:AllowSend to true to allow it.");
+                $"Sending is off for connection '{connection.Name}'. Set {connection.ConfigPath}:AllowSend to true to allow it.");
         }
-        if (endpoint.Sendable(message) is not null) return;
-        var other = endpoint.Role == OnboardApiRole.Client ? OnboardApiRole.Service : OnboardApiRole.Client;
-        throw new InvalidOperationException(endpoint.Receivable(message)
-            ? $"'{message}' is sent by {(other == OnboardApiRole.Service ? "the service" : "a client")} of {endpoint.Interface}; configure {endpoint.Interface} with Role {other} to send it."
-            : $"{endpoint.Interface} has no message '{message}'.");
+        var iface = _endpoints!.Catalogue.FirstOrDefault(i => string.Equals(i.Name, config.Interface, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"The onboardapi runtime has no interface '{config.Interface}'.");
+        var sends = config.Role == OnboardApiRole.Client ? OnboardApiDirection.ToService : OnboardApiDirection.ToClient;
+        var candidates = iface.Messages.Where(m => string.Equals(m.Name, message, StringComparison.Ordinal)).ToList();
+        if (candidates.Any(m => m.Direction == sends && m.Send is not null)) return;
+        var other = config.Role == OnboardApiRole.Client ? OnboardApiRole.Service : OnboardApiRole.Client;
+        throw new InvalidOperationException(candidates.Count > 0
+            ? $"'{message}' is sent by {(other == OnboardApiRole.Service ? "the service" : "a client")} of {iface.Name}; configure {iface.Name} with Role {other} to send it."
+            : $"{iface.Name} has no message '{message}'.");
     }
 
-    private async Task SendAsync(OnboardApiConnection connection, int index, OnboardApiEndpoint endpoint, string message, string json)
+    private async Task SendAsync(OnboardApiConnection connection, OnboardApiEndpointConfig config, string message, string json)
     {
-        CheckSendable(connection, index, endpoint, message);
+        CheckSendable(connection, config, message);
+        var endpoint = _endpoints!.Get(connection, config);
         var args = OnboardApiMessageCodec.ToArguments(endpoint.Sendable(message)!, json);
         await endpoint.SendAsync(message, args).ConfigureAwait(false);
         // The audit line for every send: what went where, and how much — never the payload.
@@ -199,6 +213,9 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     [LoggerMessage(EventId = 4100, Level = LogLevel.Information,
         Message = "onboardapi sent {Interface}/{Message} on connection {Connection} (domain {DomainId}), {Bytes} bytes")]
     private static partial void LogSent(ILogger logger, string connection, int domainId, string @interface, string message, int bytes);
+
+    [LoggerMessage(EventId = 4102, Level = LogLevel.Warning, Message = "onboardapi configuration: {Problem}")]
+    private static partial void LogConfigurationProblem(ILogger logger, string problem);
 
     [LoggerMessage(EventId = 4101, Level = LogLevel.Information, Message = "onboardapi runtime {Version} loaded from {Folder}")]
     private static partial void LogRuntimeLoaded(ILogger logger, string version, string folder);

@@ -18,24 +18,47 @@ internal sealed record OnboardApiOptions(string? RuntimePath, IReadOnlyList<Onbo
     /// <summary>The configuration section the options are read from.</summary>
     public const string SectionName = "Bowire:Plugins:OnboardApi";
 
+    /// <summary>Settings that could not be read, each naming its key; what they belong to is left out.</summary>
+    public IReadOnlyList<string> Problems { get; init; } = [];
+
     /// <summary>Reads the options from <paramref name="section"/>.</summary>
     public static OnboardApiOptions Bind(IConfiguration section)
     {
         ArgumentNullException.ThrowIfNull(section);
-        var connections = section.GetSection("Connections").GetChildren()
-            .Select(c => new OnboardApiConnection(
-                c["Name"] ?? "",
-                int.TryParse(c["DomainId"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var domain) ? domain : 0,
+        var problems = new List<string>();
+        var connections = new List<OnboardApiConnection>();
+        foreach (var c in section.GetSection("Connections").GetChildren())
+        {
+            var name = c["Name"] ?? "";
+            if (name.Length == 0) continue;
+            if (!int.TryParse(c["DomainId"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var domain) || domain < 0)
+            {
+                problems.Add($"Connection '{name}' is left out: {c.Path}:DomainId must be a domain number, not '{c["DomainId"]}'.");
+                continue;
+            }
+            var endpoints = new List<OnboardApiEndpointConfig>();
+            foreach (var e in c.GetSection("Endpoints").GetChildren())
+            {
+                if (!Enum.TryParse<OnboardApiRole>(e["Role"], ignoreCase: true, out var role) || !Enum.IsDefined(role)
+                    || int.TryParse(e["Role"], NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                {
+                    problems.Add($"Endpoint '{e["Interface"]}' of connection '{name}' is left out: {e.Path}:Role must be Client or Service, not '{e["Role"]}'.");
+                    continue;
+                }
+                endpoints.Add(new OnboardApiEndpointConfig(e["Interface"] ?? "", e["InstanceName"] ?? "", role));
+            }
+            connections.Add(new OnboardApiConnection(
+                name,
+                domain,
                 bool.TryParse(c["AllowSend"], out var send) && send,
                 bool.TryParse(c["TrustedNetwork"], out var trusted) && trusted,
-                [.. c.GetSection("Endpoints").GetChildren().Select(e => new OnboardApiEndpointConfig(
-                    e["Interface"] ?? "",
-                    e["InstanceName"] ?? "",
-                    Enum.TryParse<OnboardApiRole>(e["Role"], ignoreCase: true, out var role) ? role : OnboardApiRole.Client))]))
-            .Where(c => c.Name.Length > 0)
-            .ToList();
+                endpoints)
+            {
+                ConfigPath = c.Path,
+            });
+        }
         var path = section["RuntimePath"];
-        return new OnboardApiOptions(string.IsNullOrWhiteSpace(path) ? null : path, connections);
+        return new OnboardApiOptions(string.IsNullOrWhiteSpace(path) ? null : path, connections) { Problems = problems };
     }
 }
 
@@ -48,6 +71,9 @@ internal sealed record OnboardApiOptions(string? RuntimePath, IReadOnlyList<Onbo
 internal sealed record OnboardApiConnection(
     string Name, int DomainId, bool AllowSend, bool TrustedNetwork, IReadOnlyList<OnboardApiEndpointConfig> Endpoints)
 {
+    /// <summary>Where the connection is configured, e.g. <c>Bowire:Plugins:OnboardApi:Connections:0</c>.</summary>
+    public string ConfigPath { get; init; } = OnboardApiOptions.SectionName + ":Connections";
+
     /// <summary>Equality over the endpoint list's contents.</summary>
     public bool Equals(OnboardApiConnection? other)
         => other is not null && Name == other.Name && DomainId == other.DomainId && AllowSend == other.AllowSend
