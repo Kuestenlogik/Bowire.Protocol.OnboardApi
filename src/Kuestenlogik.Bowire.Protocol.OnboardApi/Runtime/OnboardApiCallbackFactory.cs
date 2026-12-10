@@ -21,59 +21,71 @@ internal static class OnboardApiCallbackFactory
     private static readonly ModuleBuilder s_module = AssemblyBuilder
         .DefineDynamicAssembly(new AssemblyName("Kuestenlogik.Bowire.Protocol.OnboardApi.Callbacks"), AssemblyBuilderAccess.Run)
         .DefineDynamicModule("Callbacks");
+    private static int s_emitted;
 
     /// <summary>An instance of the subclass of <paramref name="callbackBase"/> that reports to <paramref name="onMessage"/>.</summary>
     public static object Create(Type callbackBase, Action<string, object?[]> onMessage)
     {
         ArgumentNullException.ThrowIfNull(callbackBase);
         ArgumentNullException.ThrowIfNull(onMessage);
-        var type = s_types.GetOrAdd(callbackBase, Emit);
+        // Not GetOrAdd(key, factory): its factory can run twice for one key,
+        // and the module refuses a second type of the same name.
+        if (!s_types.TryGetValue(callbackBase, out var type))
+        {
+            lock (s_module)
+            {
+                if (!s_types.TryGetValue(callbackBase, out type))
+                {
+                    type = Emit(callbackBase);
+                    s_types[callbackBase] = type;
+                }
+            }
+        }
         var instance = Activator.CreateInstance(type)!;
         type.GetField(SinkField)!.SetValue(instance, onMessage);
         return instance;
     }
 
+    // Called under the module lock.
     private static Type Emit(Type callbackBase)
     {
-        lock (s_module)
-        {
-            var builder = s_module.DefineType(
-                "Bowire." + callbackBase.Name + "Callbacks",
-                TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class,
-                callbackBase);
-            // The base class's own parameterless constructor, called by the
-            // emitted default constructor.
-            builder.DefineDefaultConstructor(MethodAttributes.Public);
-            var sink = builder.DefineField(SinkField, typeof(Action<string, object?[]>), FieldAttributes.Public);
-            var invoke = typeof(Action<string, object?[]>).GetMethod(nameof(Action.Invoke))!;
+        // Numbered: two loaded copies of a runtime have callback classes of the same name.
+        var builder = s_module.DefineType(
+            $"Bowire.{callbackBase.Name}Callbacks{++s_emitted}",
+            TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.Class,
+            callbackBase);
+        // The base class's own parameterless constructor, called by the
+        // emitted default constructor.
+        builder.DefineDefaultConstructor(MethodAttributes.Public);
+        var sink = builder.DefineField(SinkField, typeof(Action<string, object?[]>), FieldAttributes.Public);
+        var invoke = typeof(Action<string, object?[]>).GetMethod(nameof(Action.Invoke))!;
 
-            // Only the messages: a virtual Dispose or anything else on the
-            // class keeps the runtime's own implementation.
-            foreach (var method in OnboardApiCatalogue.CallbackMethods(callbackBase))
+        // Only the messages: a virtual Dispose or anything else on the
+        // class keeps the runtime's own implementation.
+        foreach (var method in OnboardApiCatalogue.CallbackMethods(callbackBase))
+        {
+            var parameters = method.GetParameters();
+            var overriding = builder.DefineMethod(method.Name,
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig,
+                typeof(void), [.. parameters.Select(p => p.ParameterType)]);
+            var il = overriding.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, sink);
+            il.Emit(OpCodes.Ldstr, method.Name);
+            il.Emit(OpCodes.Ldc_I4, parameters.Length);
+            il.Emit(OpCodes.Newarr, typeof(object));
+            for (var i = 0; i < parameters.Length; i++)
             {
-                var parameters = method.GetParameters();
-                var overriding = builder.DefineMethod(method.Name,
-                    MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig,
-                    typeof(void), [.. parameters.Select(p => p.ParameterType)]);
-                var il = overriding.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldfld, sink);
-                il.Emit(OpCodes.Ldstr, method.Name);
-                il.Emit(OpCodes.Ldc_I4, parameters.Length);
-                il.Emit(OpCodes.Newarr, typeof(object));
-                for (var i = 0; i < parameters.Length; i++)
-                {
-                    il.Emit(OpCodes.Dup);
-                    il.Emit(OpCodes.Ldc_I4, i);
-                    il.Emit(OpCodes.Ldarg, i + 1);
-                    if (parameters[i].ParameterType.IsValueType) il.Emit(OpCodes.Box, parameters[i].ParameterType);
-                    il.Emit(OpCodes.Stelem_Ref);
-                }
-                il.Emit(OpCodes.Callvirt, invoke);
-                il.Emit(OpCodes.Ret);
-                builder.DefineMethodOverride(overriding, method);
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, i);
+                il.Emit(OpCodes.Ldarg, i + 1);
+                if (parameters[i].ParameterType.IsValueType) il.Emit(OpCodes.Box, parameters[i].ParameterType);
+                il.Emit(OpCodes.Stelem_Ref);
             }
-            return builder.CreateType();
+            il.Emit(OpCodes.Callvirt, invoke);
+            il.Emit(OpCodes.Ret);
+            builder.DefineMethodOverride(overriding, method);
         }
+        return builder.CreateType();
     }
 }
