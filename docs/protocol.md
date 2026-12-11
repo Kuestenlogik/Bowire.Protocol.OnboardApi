@@ -53,6 +53,27 @@ On a channel both answer the one message with `sendRejected`; the channel stays 
 
 The services come from the runtime's interfaces (the catalogue) and your endpoints. The plugin does not list the participants on a domain: the runtime documents no discovery API for that yet (#3).
 
+## Control panel presets
+
+Bowire's control panel (Bowire 2.15 or later) lists the presets this plugin offers. They come from configuration under `Bowire:Plugins:OnboardApi:ControlPresets`, one entry per preset, in the shape of Bowire's control panel ([Bowire's control panel architecture](https://github.com/Kuestenlogik/Bowire/blob/main/docs/architecture/control-panel.md)):
+
+| Key | Meaning |
+|---|---|
+| `ControlPresets:N:Id`, `DisplayName` | The preset and what the panel calls it. |
+| `ControlPresets:N:Elements:M` | `Id`, `Kind` (`stick_spring`, `stick_hold`, `lever`, `stepper`, `toggle`, `button`, `readout`, `gauge`, `dial`, `lamp`), `Label`, and for a lever `Orientation`, `Centered`, `Springs`. |
+| `ControlPresets:N:Bindings:M` | `Id`, `Input` (`<element>.x`/`.y` for a stick), `Service`, `Method`, `Template` (the request as JSON), `ValuePath`, `Min`, `Max`, `Neutral`, `DeadMan`, `TargetKeyPath`. |
+| `ControlPresets:N:Feeds:M` | `Id`, `Element`, `Service`, `Method` (a stream), `Request`, `ValuePath` (`[n]` for a list entry), `Min`, `Max`, `Unit`, `Match`. |
+| `ControlPresets:N:Gamepad:M` | `Input`, `Source` (`axis` or `button`), `Index`, `Invert`, `Step`. |
+
+A setting that cannot be read leaves its entry out. So does a binding or feed whose service and method no configured connection offers. Each is named with its full key in the log and in the protocol's description.
+
+Every bound value field is marked `control.axis` for the workbench's semantics, from the presets themselves: `ReportAxis` `$.Value` and `ConfigZoomLevel` `$.Level` with the sample.
+
+The sample carries two presets for the twin:
+
+- **drone:** mode 2 sticks (left: yaw and lift, axes 2 and 3; right: lateral and forward, axes 0 and 1), the gimbal on a third stick (axes 4 and 5), zoom as a stepper 0–7 without a dead man, and an altitude gauge fed by `CoordinateFrame/ReportPositions`. A controller's sticks fly it, and the d-pad zooms.
+- **payload:** the gimbal (pan, tilt, and roll on a springing lever, axis 6) and the zoom, for a second operator.
+
 ## The digital twin
 
 [`samples/appsettings.twin.json`](../samples/appsettings.twin.json) configures the onboardapi digital twin as its documentation describes it: domain 2, instance names equal to the interface names. The twin opens `HidJoystick` as a client and `Camera`, `CoordinateFrame`, `MultiMount` and `ObjectManager` as services, so Bowire takes the opposite roles:

@@ -1,0 +1,162 @@
+// Copyright 2026 Küstenlogik
+// SPDX-License-Identifier: Apache-2.0
+
+using Kuestenlogik.Bowire.Control;
+using Kuestenlogik.Bowire.Semantics;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Kuestenlogik.Bowire.Protocol.OnboardApi.Tests;
+
+/// <summary>
+/// Bowire #1185 / plugin #14: the control panel presets come from the plugin's
+/// configuration, a binding the connections cannot send is named as a
+/// configuration problem, and every bound value field is hinted as a control axis.
+/// </summary>
+public sealed class ControlPresetTests : IAsyncDisposable
+{
+    private const string P = "Bowire:Plugins:OnboardApi:ControlPresets:0";
+    private readonly List<BowireOnboardApiProtocol> _plugins = [];
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var plugin in _plugins) await plugin.DisposeAsync();
+    }
+
+    private BowireOnboardApiProtocol Plugin(Dictionary<string, string?> presets)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Bowire:Plugins:OnboardApi:RuntimePath"] = RuntimeLoaderTests.FakeFolder,
+            ["Bowire:Plugins:OnboardApi:Connections:0:Name"] = "lab",
+            ["Bowire:Plugins:OnboardApi:Connections:0:DomainId"] = "9",
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:0:Interface"] = "FakeStick",
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:0:InstanceName"] = Guid.NewGuid().ToString("N"),
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:0:Role"] = "Service",
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:1:Interface"] = "FakeCamera",
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:1:InstanceName"] = Guid.NewGuid().ToString("N"),
+            ["Bowire:Plugins:OnboardApi:Connections:0:Endpoints:1:Role"] = "Client",
+        };
+        foreach (var (key, value) in presets) values[key] = value;
+        var services = new ServiceCollection()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build())
+            .AddLogging()
+            .BuildServiceProvider();
+        var plugin = new BowireOnboardApiProtocol();
+        plugin.Initialize(services);
+        _plugins.Add(plugin);
+        return plugin;
+    }
+
+    private static Dictionary<string, string?> Stick() => new()
+    {
+        [$"{P}:Id"] = "stick",
+        [$"{P}:DisplayName"] = "Stick",
+        [$"{P}:Elements:0:Id"] = "left",
+        [$"{P}:Elements:0:Kind"] = "stick_spring",
+        [$"{P}:Elements:0:Label"] = "Left stick",
+        [$"{P}:Elements:1:Id"] = "zoom",
+        [$"{P}:Elements:1:Kind"] = "stepper",
+        [$"{P}:Elements:2:Id"] = "alt",
+        [$"{P}:Elements:2:Kind"] = "gauge",
+        [$"{P}:Bindings:0:Id"] = "roll",
+        [$"{P}:Bindings:0:Input"] = "left.x",
+        [$"{P}:Bindings:0:Service"] = "FakeStick",
+        [$"{P}:Bindings:0:Method"] = "ReportAxis",
+        [$"{P}:Bindings:0:Template"] = """{"Axis":{"KeyAxisIndex":0,"Value":0}}""",
+        [$"{P}:Bindings:0:ValuePath"] = "Axis.Value",
+        [$"{P}:Bindings:0:Min"] = "-1",
+        [$"{P}:Bindings:0:Max"] = "1",
+        [$"{P}:Bindings:0:Neutral"] = "0",
+        [$"{P}:Bindings:0:DeadMan"] = "true",
+        [$"{P}:Bindings:0:TargetKeyPath"] = "Axis.KeyAxisIndex",
+        [$"{P}:Bindings:1:Id"] = "zoom",
+        [$"{P}:Bindings:1:Input"] = "zoom",
+        [$"{P}:Bindings:1:Service"] = "FakeCamera",
+        [$"{P}:Bindings:1:Method"] = "ConfigZoomLevel",
+        [$"{P}:Bindings:1:Template"] = """{"Level":{"Level":0}}""",
+        [$"{P}:Bindings:1:ValuePath"] = "Level.Level",
+        [$"{P}:Bindings:1:Min"] = "0",
+        [$"{P}:Bindings:1:Max"] = "7.5",
+        [$"{P}:Bindings:1:Neutral"] = "0",
+        [$"{P}:Feeds:0:Id"] = "altitude",
+        [$"{P}:Feeds:0:Element"] = "alt",
+        [$"{P}:Feeds:0:Service"] = "FakeCamera",
+        [$"{P}:Feeds:0:Method"] = "ReportZoomLevel",
+        [$"{P}:Feeds:0:ValuePath"] = "Level.Level",
+        [$"{P}:Feeds:0:Min"] = "0",
+        [$"{P}:Feeds:0:Max"] = "7",
+        [$"{P}:Feeds:0:Unit"] = "x",
+        [$"{P}:Gamepad:0:Input"] = "left.y",
+        [$"{P}:Gamepad:0:Source"] = "axis",
+        [$"{P}:Gamepad:0:Index"] = "1",
+        [$"{P}:Gamepad:0:Invert"] = "true",
+        [$"{P}:Gamepad:1:Input"] = "zoom",
+        [$"{P}:Gamepad:1:Source"] = "button",
+        [$"{P}:Gamepad:1:Index"] = "12",
+        [$"{P}:Gamepad:1:Step"] = "1",
+    };
+
+    [Fact]
+    public void ControlPresets_AreReadFromConfiguration()
+    {
+        var plugin = Plugin(Stick());
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+
+        Assert.Equal(("stick", "Stick"), (preset.Id, preset.DisplayName));
+        Assert.Equal(
+            [new BowireControlElement("left", "stick_spring", "Left stick"), new BowireControlElement("zoom", "stepper", "zoom"), new BowireControlElement("alt", "gauge", "alt")],
+            preset.Elements);
+        Assert.Equal(
+            [
+                new BowireControlBinding("roll", "left.x", "FakeStick", "ReportAxis", """{"Axis":{"KeyAxisIndex":0,"Value":0}}""", "Axis.Value", -1, 1, 0, true, "Axis.KeyAxisIndex"),
+                new BowireControlBinding("zoom", "zoom", "FakeCamera", "ConfigZoomLevel", """{"Level":{"Level":0}}""", "Level.Level", 0, 7.5, 0, false, null),
+            ],
+            preset.Bindings);
+        Assert.Equal([new BowireControlFeed("altitude", "alt", "FakeCamera", "ReportZoomLevel", "{}", "Level.Level", 0, 7, "x")], preset.Feeds!);
+        Assert.Equal(
+            [new BowireControlGamepadMapping("left.y", "axis", 1, Invert: true), new BowireControlGamepadMapping("zoom", "button", 12, Step: 1)],
+            preset.Gamepad!);
+        Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ControlPresets_ABindingToAnUnknownServiceOrMethod_IsReportedAsAConfigurationProblem()
+    {
+        var config = Stick();
+        config[$"{P}:Bindings:0:Method"] = "ReportNothing";
+        config[$"{P}:Bindings:1:Service"] = "FakeRadar";
+        config[$"{P}:Feeds:0:Method"] = "ReportElsewhere";
+        config[$"{P}:Bindings:2:Id"] = "broken";
+        config[$"{P}:Bindings:2:Input"] = "left.y";
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.Empty(preset.Bindings);
+        Assert.Empty(preset.Feeds!);
+        Assert.Contains($"{P}:Bindings:0", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains("FakeStick/ReportNothing", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains($"{P}:Bindings:1", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains("FakeRadar/ConfigZoomLevel", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains($"{P}:Feeds:0", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains($"{P}:Bindings:2:Service is missing", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SchemaHints_MarkTheAxisValueAsControlAxis()
+    {
+        var plugin = Plugin(Stick());
+        Assert.IsAssignableFrom<IBowireSchemaHints>(plugin);
+
+        var axis = Assert.Single(plugin.GetSchemaHints("FakeStick", "ReportAxis"));
+        var zoom = Assert.Single(plugin.GetSchemaHints("FakeCamera", "ConfigZoomLevel"));
+
+        Assert.Equal(new AnnotationKey("FakeStick", "ReportAxis", AnnotationKey.Wildcard, "$.Axis.Value"), axis.Key);
+        Assert.Equal(BuiltInSemanticTags.ControlAxis, axis.Semantic);
+        Assert.Equal(AnnotationSource.Plugin, axis.Source);
+        Assert.Equal("$.Level.Level", zoom.Key.JsonPath);
+        Assert.Empty(plugin.GetSchemaHints("FakeCamera", "CmdSetMode"));
+    }
+}
