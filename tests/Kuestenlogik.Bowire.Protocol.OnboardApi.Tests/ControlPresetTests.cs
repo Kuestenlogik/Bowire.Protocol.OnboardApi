@@ -144,6 +144,104 @@ public sealed class ControlPresetTests : IAsyncDisposable
         Assert.Contains($"{P}:Bindings:2:Service is missing", plugin.Description, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Plugin #15: an instrument row. An instrument is an element of an extension's
+    /// kind (a dotted name); each of its feeds names the value it fills, and a feed
+    /// can derive a rate, or a ground speed or course from a latitude and longitude.
+    /// </summary>
+    private static Dictionary<string, string?> Instruments()
+    {
+        var config = Stick();
+        config[$"{P}:Elements:3:Id"] = "att";
+        config[$"{P}:Elements:3:Kind"] = "kuestenlogik.attitude";
+        config[$"{P}:Elements:3:Label"] = "Attitude";
+        config[$"{P}:Elements:4:Id"] = "hdg";
+        config[$"{P}:Elements:4:Kind"] = "kuestenlogik.heading";
+        config[$"{P}:Feeds:1:Id"] = "roll";
+        config[$"{P}:Feeds:1:Element"] = "att";
+        config[$"{P}:Feeds:1:Value"] = "roll";
+        config[$"{P}:Feeds:1:Service"] = "FakeCamera";
+        config[$"{P}:Feeds:1:Method"] = "ReportZoomLevel";
+        config[$"{P}:Feeds:1:ValuePath"] = "Level.Level";
+        config[$"{P}:Feeds:1:Min"] = "-180";
+        config[$"{P}:Feeds:1:Max"] = "180";
+        config[$"{P}:Feeds:2:Id"] = "course";
+        config[$"{P}:Feeds:2:Element"] = "hdg";
+        config[$"{P}:Feeds:2:Value"] = "heading";
+        config[$"{P}:Feeds:2:Service"] = "FakeCamera";
+        config[$"{P}:Feeds:2:Method"] = "ReportZoomLevel";
+        config[$"{P}:Feeds:2:ValuePath"] = "Position.Latitude";
+        config[$"{P}:Feeds:2:Derive"] = "course";
+        config[$"{P}:Feeds:2:LongitudePath"] = "Position.Longitude";
+        config[$"{P}:Feeds:2:Min"] = "0";
+        config[$"{P}:Feeds:2:Max"] = "360";
+        config[$"{P}:Feeds:3:Id"] = "climb";
+        config[$"{P}:Feeds:3:Element"] = "alt";
+        config[$"{P}:Feeds:3:Service"] = "FakeCamera";
+        config[$"{P}:Feeds:3:Method"] = "ReportZoomLevel";
+        config[$"{P}:Feeds:3:ValuePath"] = "Level.Level";
+        config[$"{P}:Feeds:3:Derive"] = "rate";
+        config[$"{P}:Feeds:3:Min"] = "-10";
+        config[$"{P}:Feeds:3:Max"] = "10";
+        return config;
+    }
+
+    [Fact]
+    public void ControlPresets_AnInstrumentRow_KeepsValueDerivationAndLongitude()
+    {
+        var plugin = Plugin(Instruments());
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+
+        Assert.Contains(new BowireControlElement("att", "kuestenlogik.attitude", "Attitude"), preset.Elements);
+        Assert.Contains(new BowireControlElement("hdg", "kuestenlogik.heading", "hdg"), preset.Elements);
+        Assert.Equal(
+            [
+                new BowireControlFeed("altitude", "alt", "FakeCamera", "ReportZoomLevel", "{}", "Level.Level", 0, 7, "x"),
+                new BowireControlFeed("roll", "att", "FakeCamera", "ReportZoomLevel", "{}", "Level.Level", -180, 180) { Value = "roll" },
+                new BowireControlFeed("course", "hdg", "FakeCamera", "ReportZoomLevel", "{}", "Position.Latitude", 0, 360)
+                {
+                    Value = "heading", Derive = BowireControlFeedDerivations.Course, LongitudePath = "Position.Longitude",
+                },
+                new BowireControlFeed("climb", "alt", "FakeCamera", "ReportZoomLevel", "{}", "Level.Level", -10, 10) { Derive = BowireControlFeedDerivations.Rate },
+            ],
+            preset.Feeds!);
+        Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ControlPresets_AnElementOfAnUnknownKind_IsReportedAsAConfigurationProblem()
+    {
+        var config = Instruments();
+        config[$"{P}:Elements:3:Kind"] = "horizon";
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.DoesNotContain(preset.Elements, e => e.Id == "att");
+        Assert.DoesNotContain(preset.Feeds!, f => f.Id == "roll");
+        Assert.Contains($"{P}:Elements:3:Kind", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains("'horizon'", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("1:Value", null, "1:Value is missing")]
+    [InlineData("0:Value", "level", "0:Value")]
+    [InlineData("3:Derive", "acceleration", "3:Derive")]
+    [InlineData("2:LongitudePath", null, "2:LongitudePath is missing")]
+    [InlineData("3:LongitudePath", "Position.Longitude", "3:LongitudePath")]
+    public void ControlPresets_AFeedThatCannotFillItsElement_IsReportedAsAConfigurationProblem(string key, string? value, string named)
+    {
+        var config = Instruments();
+        config[$"{P}:Feeds:{key}"] = value;
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.Equal(3, preset.Feeds!.Count);
+        Assert.Contains($"{P}:Feeds:{named}", plugin.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SchemaHints_MarkTheAxisValueAsControlAxis()
     {

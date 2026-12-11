@@ -55,23 +55,23 @@ The services come from the runtime's interfaces (the catalogue) and your endpoin
 
 ## Control panel presets
 
-Bowire's control panel (Bowire 2.15 or later) lists the presets this plugin offers. They come from configuration under `Bowire:Plugins:OnboardApi:ControlPresets`, one entry per preset, in the shape of Bowire's control panel ([Bowire's control panel architecture](https://github.com/Kuestenlogik/Bowire/blob/main/docs/architecture/control-panel.md)):
+Bowire's control panel (Bowire 2.16 or later) lists the presets this plugin offers. They come from configuration under `Bowire:Plugins:OnboardApi:ControlPresets`, one entry per preset, in the shape of Bowire's control panel ([Bowire's control panel architecture](https://github.com/Kuestenlogik/Bowire/blob/main/docs/architecture/control-panel.md)):
 
 | Key | Meaning |
 |---|---|
 | `ControlPresets:N:Id`, `DisplayName` | The preset and what the panel calls it. |
-| `ControlPresets:N:Elements:M` | `Id`, `Kind` (`stick_spring`, `stick_hold`, `lever`, `stepper`, `toggle`, `button`, `readout`, `gauge`, `dial`, `lamp`), `Label`, and for a lever `Orientation`, `Centered`, `Springs`. |
+| `ControlPresets:N:Elements:M` | `Id`, `Kind` (`stick_spring`, `stick_hold`, `lever`, `stepper`, `toggle`, `button`, `readout`, `gauge`, `dial`, `lamp`, or an extension's kind such as `kuestenlogik.altimeter`: a name with a dot), `Label`, and for a lever `Orientation`, `Centered`, `Springs`. |
 | `ControlPresets:N:Bindings:M` | `Id`, `Input` (`<element>.x`/`.y` for a stick), `Service`, `Method`, `Template` (the request as JSON), `ValuePath`, `Min`, `Max`, `Neutral`, `DeadMan`, `TargetKeyPath`. |
-| `ControlPresets:N:Feeds:M` | `Id`, `Element`, `Service`, `Method` (a stream), `Request`, `ValuePath` (`[n]` for a list entry), `Min`, `Max`, `Unit`, `Match`. |
+| `ControlPresets:N:Feeds:M` | `Id`, `Element`, `Value` (which value of an instrument it fills, such as `roll`; none for the panel's own displays), `Service`, `Method` (a stream), `Request`, `ValuePath` (`[n]` for a list entry), `Derive` (`rate`, `ground_speed` or `course`), `LongitudePath` (with `ground_speed` or `course`, whose `ValuePath` is the latitude), `Min`, `Max`, `Unit`, `Match`. |
 | `ControlPresets:N:Gamepad:M` | `Input`, `Source` (`axis` or `button`), `Index`, `Invert`, `Step`. |
 
-A setting that cannot be read leaves its entry out. So does a binding or feed whose service and method no configured connection offers. Each is named with its full key in the log and in the protocol's description.
+A setting that cannot be read leaves its entry out. So do an element of an unknown kind, a feed that does not fit its element (an instrument without `Value`, a display with one, a derivation the panel does not know, a ground speed without `LongitudePath`), and a binding or feed whose service and method no configured connection offers. Which extensions are loaded is the host's to say: an element of an extension's kind that the host lacks still comes through, and the panel shows it as missing. Each is named with its full key in the log and in the protocol's description.
 
 Every bound value field is marked `control.axis` for the workbench's semantics, from the presets themselves: `ReportAxis` `$.Value` and `ConfigZoomLevel` `$.Level` with the sample.
 
 The sample carries two presets for the twin:
 
-- **drone:** flight sticks with pitch and roll on the left (forward and lateral, axes 1 and 0) and lift and yaw on the right (axes 3 and 2), the gimbal on a third stick (axes 4 and 5), zoom as a stepper 0–7 without a dead man, and an altitude gauge fed by `CoordinateFrame/ReportPositions`. A controller's sticks fly it, and the d-pad zooms.
+- **drone:** flight sticks with pitch and roll on the left (forward and lateral, axes 1 and 0) and lift and yaw on the right (axes 3 and 2), the gimbal on a third stick (axes 4 and 5), zoom as a stepper 0–7 without a dead man, and a row of flight instruments from Bowire's `Kuestenlogik.Bowire.Control.Instruments`. The altimeter shows the altitude from `CoordinateFrame/ReportPositions`; the vertical speed indicator, the heading indicator and the speed indicator derive the climb rate, course and ground speed from the same positions. The attitude indicator reads roll and pitch from `CoordinateFrame/ReportAttitudes`, in degrees; the twin reports no attitudes, so on the twin it shows its off flag. A controller's sticks fly it, and the d-pad zooms.
 - **payload:** the gimbal (pan, tilt, and roll on a springing lever, axis 6) and the zoom, for a second operator.
 
 ## The digital twin
