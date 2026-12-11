@@ -71,7 +71,7 @@ Every bound value field is marked `control.axis` for the workbench's semantics, 
 
 The sample carries two presets for the twin:
 
-- **drone:** mode 2 sticks (left: yaw and lift, axes 2 and 3; right: lateral and forward, axes 0 and 1), the gimbal on a third stick (axes 4 and 5), zoom as a stepper 0–7 without a dead man, and an altitude gauge fed by `CoordinateFrame/ReportPositions`. A controller's sticks fly it, and the d-pad zooms.
+- **drone:** flight sticks with pitch and roll on the left (forward and lateral, axes 1 and 0) and lift and yaw on the right (axes 3 and 2), the gimbal on a third stick (axes 4 and 5), zoom as a stepper 0–7 without a dead man, and an altitude gauge fed by `CoordinateFrame/ReportPositions`. A controller's sticks fly it, and the d-pad zooms.
 - **payload:** the gimbal (pan, tilt, and roll on a springing lever, axis 6) and the zoom, for a second operator.
 
 ## The digital twin
