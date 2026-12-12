@@ -51,22 +51,21 @@ public sealed class TwinCatalogueTests
     }
 
     /// <summary>
-    /// The sample's drone preset flies as a mode 2 controller: lift and yaw
-    /// on the left stick, pitch and roll on the right, on screen and on the
-    /// gamepad (axes 0 and 1 are its left stick).
+    /// The sample's drone preset puts pitch and roll on its first stick and
+    /// lift and yaw on the second, on screen and on the gamepad (axes 0 and 1
+    /// are its left stick).
     /// </summary>
     [Fact]
-    public async Task Sample_DronePreset_FliesMode2()
+    public async Task Sample_DronePreset_PutsPitchAndRollFirst()
     {
         await using var twin = await Twin.OpenAsync(needsTwin: false);
 
         var drone = ((Kuestenlogik.Bowire.Control.IBowireControlPresets)twin.Plugin).GetControlPresets().Single(p => p.Id == "drone");
 
         string InputOf(string binding) => drone.Bindings.Single(b => b.Id == binding).Input;
-        Assert.Equal(("left.x", "left.y"), (InputOf("yaw"), InputOf("lift")));
-        Assert.Equal(("right.x", "right.y"), (InputOf("lateral"), InputOf("forward")));
-        Assert.Equal("Lift / yaw", drone.Elements.Single(e => e.Id == "left").Label);
-        Assert.Equal("Pitch / roll", drone.Elements.Single(e => e.Id == "right").Label);
+        Assert.Equal(["Pitch / roll", "Lift / yaw"], drone.Elements.Take(2).Select(e => e.Label));
+        Assert.Equal(("left.x", "left.y"), (InputOf("lateral"), InputOf("forward")));
+        Assert.Equal(("right.x", "right.y"), (InputOf("yaw"), InputOf("lift")));
         Assert.Contains(drone.Gamepad!, g => g is { Input: "left.y", Index: 1 });
     }
 
