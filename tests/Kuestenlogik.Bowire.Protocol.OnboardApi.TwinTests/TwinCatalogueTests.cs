@@ -69,6 +69,38 @@ public sealed class TwinCatalogueTests
         Assert.Contains(drone.Gamepad!, g => g is { Input: "left.y", Index: 1 });
     }
 
+    /// <summary>
+    /// #20: the gimbal stick sends a third of the axis range (the twin turns
+    /// at up to 120 °/s); buttons turn the gimbal to a direction relative to
+    /// the drone (yaw only) and to a tilt (pitch only) through
+    /// MultiMount/NotifyAxisRotations, so each keeps the other axis.
+    /// </summary>
+    [Fact]
+    public async Task Sample_DronePreset_HasAGentleGimbalAndButtonsForDirectionAndTilt()
+    {
+        await using var twin = await Twin.OpenAsync(needsTwin: false);
+
+        var drone = ((Kuestenlogik.Bowire.Control.IBowireControlPresets)twin.Plugin).GetControlPresets().Single(p => p.Id == "drone");
+
+        Assert.All(drone.Bindings.Where(b => b.Id is "pan" or "tilt"), b => Assert.True(b.Max <= 0.35 && b.Min >= -0.35, $"{b.Id} sends {b.Min}..{b.Max}"));
+        var sent = drone.Elements.Where(e => e.Kind == "button")
+            .Select(e => Assert.Single(drone.Bindings, b => b.Input == e.Id))
+            .Where(b => (b.Service, b.Method) == ("MultiMount", "NotifyAxisRotations"))
+            .Select(b =>
+            {
+                Assert.False(b.DeadMan);
+                Assert.Equal(b.Min, b.Max);
+                using var template = System.Text.Json.JsonDocument.Parse(b.Template);
+                var axis = Assert.Single(template.RootElement.GetProperty("AxisRotations").EnumerateArray());
+                return (Axis: axis.GetProperty("AxisId").GetString(), Angle: b.Min);
+            })
+            .ToList();
+        Assert.Equal([-90.0, 0, 90, 180], sent.Where(x => x.Axis == "Yaw").Select(x => x.Angle).Order());
+        // The twin turns its camera by -pitch: a positive pitch looks down.
+        Assert.Equal([0.0, 30, 60, 89], sent.Where(x => x.Axis == "Pitch").Select(x => x.Angle).Order());
+        Assert.Contains(drone.Gamepad!, g => g.Source == "button" && drone.Bindings.Any(b => b.Input == g.Input && b.Method == "NotifyAxisRotations" && b.Min == 0 && b.Template.Contains("Yaw", StringComparison.Ordinal)));
+    }
+
     // Open point (c) of slice 1: how endpoints shut down (R4). The plugin
     // disposes an endpoint whose runtime object is disposable; this states
     // whether the runtime's are.
