@@ -30,6 +30,26 @@ public sealed class TwinCatalogueTests
         await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, $"twin-catalogue-{service}-{message}.txt"), line, TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// #16: the sample's drone preset shows the drone on Bowire's map, its
+    /// position and course from CoordinateFrame/ReportPositions, and the
+    /// whole preset reads without a configuration problem.
+    /// </summary>
+    [Fact]
+    public async Task Sample_DronePreset_ShowsTheDroneOnTheMap()
+    {
+        await using var twin = await Twin.OpenAsync(needsTwin: false);
+
+        var drone = ((Kuestenlogik.Bowire.Control.IBowireControlPresets)twin.Plugin).GetControlPresets().Single(p => p.Id == "drone");
+
+        var map = Assert.Single(drone.Elements, e => e.Kind == "kuestenlogik.map");
+        var feeds = drone.Feeds!.Where(f => f.Element == map.Id).ToList();
+        Assert.Equal(["latitude", "longitude", "heading"], feeds.Select(f => f.Value));
+        Assert.All(feeds, f => Assert.Equal(("CoordinateFrame", "ReportPositions"), (f.Service, f.Method)));
+        Assert.Equal("course", feeds[2].Derive);
+        Assert.DoesNotContain("ControlPresets", twin.Plugin.Description, StringComparison.Ordinal);
+    }
+
     // Open point (c) of slice 1: how endpoints shut down (R4). The plugin
     // disposes an endpoint whose runtime object is disposable; this states
     // whether the runtime's are.
