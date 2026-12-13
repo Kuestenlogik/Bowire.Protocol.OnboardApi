@@ -24,6 +24,12 @@ namespace onboardapidotnet
 
         public static int Members(string name) => FakeBus.Members(name);
 
+        /// <summary>A participant on the bus as another process would announce it, for discovery: no callbacks.</summary>
+        public static IDisposable Announce(int domain, string iface, string name, bool isService)
+            => FakeBus.Join(domain, iface, name, isService, Announced);
+
+        private static readonly object Announced = new object();
+
         public static int LostCallbacks(string name) => FakeBus.LostCallbacks(name);
 
         /// <summary>The next create with <paramref name="name"/> throws, as a runtime whose network is not up yet.</summary>

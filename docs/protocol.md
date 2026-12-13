@@ -13,6 +13,8 @@ Everything comes from configuration under `Bowire:Plugins:OnboardApi` (an `appse
 | `Connections:N:DomainId` | The DDS domain. Network settings beyond the domain go through `CYCLONEDDS_URI`, as the runtime documents. |
 | `Connections:N:AllowSend` | Off by default. Without it every send is refused, naming this key. |
 | `Connections:N:TrustedNetwork` | Mark the connection's network as isolated. Sending without it is reported by the security check `ONBOARDAPI-SEND-UNTRUSTED` (critical): DDS carries no authentication here, so anyone on the segment can send too. |
+| `Connections:N:ReachabilityIntervalMs` | How often the control panel's reachability watch looks at DDS discovery, in milliseconds. Absent or `0`: one look when the panel opens and one at each Take control. |
+| `Connections:N:DiscoverySettleMs` | How long after the plugin's discovery session opens an empty result reads as unknown rather than unreachable, in milliseconds. DDS needs a moment to see a domain; absent or `0` reads an empty result as unreachable at once. |
 | `Connections:N:Endpoints:M:Interface` | An interface of the runtime, e.g. `HidJoystick`. |
 | `Connections:N:Endpoints:M:InstanceName` | The instance name the endpoint is created with. |
 | `Connections:N:Endpoints:M:Role` | `Client` or `Service`: Bowire's own role on that interface. |
@@ -51,7 +53,17 @@ On a channel both answer the one message with `sendRejected`; the channel stays 
 
 ## Discovery
 
-The services come from the runtime's interfaces (the catalogue) and your endpoints. The plugin does not list the participants on a domain: the runtime documents no discovery API for that yet (#3).
+The services come from the runtime's interfaces (the catalogue) and your endpoints. The plugin does not list the participants on a domain as services (#3).
+
+### Reachability
+
+The control panel refuses Take control while the target is unreachable and greys out interfaces that have no connection (Bowire#1215). The plugin answers from the runtime's DDS discovery (`ddkit_actors_SessionFactory`), which sends nothing on the domain: it reads what the participants announce to each other anyway.
+
+- An endpoint is there when its counterpart with the same instance name is: the clients of an interface Bowire serves (`Role: Service`), the service of an interface Bowire is a client of (`Role: Client`).
+- The target is reachable when any endpoint of the connection is there, and unreachable when none is.
+- Without a loaded runtime, or for a server URL no connection is configured for, everything reads unreachable with that reason. A runtime without the discovery types reads unknown; the panel then allows Take control as before.
+- The plugin opens one discovery session per domain when the runtime loads and keeps it until Bowire stops, so discovery has seen the domain by the time the panel asks. Within `DiscoverySettleMs` after it opened, an empty result reads unknown.
+- With `ReachabilityIntervalMs` the panel's watch looks again at that interval and reports only changes; a participant that left is gone from discovery once its DDS lease has run out (about 10 seconds with the runtime's defaults).
 
 ## Control panel presets
 

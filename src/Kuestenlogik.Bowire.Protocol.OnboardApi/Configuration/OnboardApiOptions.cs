@@ -47,6 +47,8 @@ internal sealed record OnboardApiOptions(string? RuntimePath, IReadOnlyList<Onbo
                 }
                 endpoints.Add(new OnboardApiEndpointConfig(e["Interface"] ?? "", e["InstanceName"] ?? "", role));
             }
+            var interval = Milliseconds(c, "ReachabilityIntervalMs", name, problems);
+            var settle = Milliseconds(c, "DiscoverySettleMs", name, problems);
             connections.Add(new OnboardApiConnection(
                 name,
                 domain,
@@ -55,10 +57,22 @@ internal sealed record OnboardApiOptions(string? RuntimePath, IReadOnlyList<Onbo
                 endpoints)
             {
                 ConfigPath = c.Path,
+                ReachabilityIntervalMs = interval,
+                DiscoverySettleMs = settle,
             });
         }
         var path = section["RuntimePath"];
         return new OnboardApiOptions(string.IsNullOrWhiteSpace(path) ? null : path, connections) { Problems = problems };
+    }
+
+    /// <summary>A connection's millisecond setting: absent is 0, anything but a whole number from 0 is a problem and reads 0.</summary>
+    private static int Milliseconds(IConfigurationSection connection, string key, string name, List<string> problems)
+    {
+        var text = connection[key];
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ms) && ms >= 0) return ms;
+        problems.Add($"Connection '{name}': {connection.Path}:{key} must be a whole number of milliseconds from 0, not '{text}'; it is left at 0.");
+        return 0;
     }
 }
 
@@ -74,10 +88,23 @@ internal sealed record OnboardApiConnection(
     /// <summary>Where the connection is configured, e.g. <c>Bowire:Plugins:OnboardApi:Connections:0</c>.</summary>
     public string ConfigPath { get; init; } = OnboardApiOptions.SectionName + ":Connections";
 
+    /// <summary>
+    /// How often the reachability watch looks at DDS discovery, in milliseconds;
+    /// 0 looks once per request (Bowire asks at open and at each take).
+    /// </summary>
+    public int ReachabilityIntervalMs { get; init; }
+
+    /// <summary>
+    /// How long after the discovery session opens an empty result reads as
+    /// unknown rather than unreachable: DDS needs a moment to see the domain.
+    /// </summary>
+    public int DiscoverySettleMs { get; init; }
+
     /// <summary>Equality over the endpoint list's contents.</summary>
     public bool Equals(OnboardApiConnection? other)
         => other is not null && Name == other.Name && DomainId == other.DomainId && AllowSend == other.AllowSend
-            && TrustedNetwork == other.TrustedNetwork && Endpoints.SequenceEqual(other.Endpoints);
+            && TrustedNetwork == other.TrustedNetwork && Endpoints.SequenceEqual(other.Endpoints)
+            && ReachabilityIntervalMs == other.ReachabilityIntervalMs && DiscoverySettleMs == other.DiscoverySettleMs;
 
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Name, DomainId);

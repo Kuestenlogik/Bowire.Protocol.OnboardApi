@@ -62,6 +62,7 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     {
         _logger = (serviceProvider?.GetService(typeof(ILoggerFactory)) as ILoggerFactory)?.CreateLogger("Kuestenlogik.Bowire.Protocol.OnboardApi")
             ?? NullLogger.Instance;
+        _time = serviceProvider?.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
         var configuration = serviceProvider?.GetService(typeof(IConfiguration)) as IConfiguration;
         _options = configuration is null
             ? new OnboardApiOptions(null, [])
@@ -96,6 +97,7 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
             RuntimeAssembly = runtime.Assembly;
             Status = null;
             LogRuntimeLoaded(_logger, runtime.Version, runtime.Folder);
+            OpenDiscovery(runtime.Assembly);
         }
 #pragma warning disable CA1031 // Do not catch general exception types — a broken runtime must not take the host down.
         catch (Exception ex)
@@ -179,12 +181,17 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     }
 
     /// <inheritdoc />
-    public void Dispose() => _endpoints?.Dispose();
+    public void Dispose()
+    {
+        _endpoints?.Dispose();
+        Discovery?.Dispose();
+    }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
         if (_endpoints is not null) await _endpoints.DisposeAsync().ConfigureAwait(false);
+        Discovery?.Dispose();
     }
 
     /// <summary>The configured connection <paramref name="serverUrl"/> names, or <c>null</c>.</summary>

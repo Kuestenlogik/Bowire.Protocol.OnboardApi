@@ -42,6 +42,16 @@ namespace onboardapidotnet
             lock (Gate) return Entries.FindAll(e => e.Name == name).Count;
         }
 
+        /// <summary>The instance names on the bus for a domain, interface and role, one per member.</summary>
+        public static List<string> MembersOf(int domain, string iface, bool isService)
+        {
+            var names = new List<string>();
+            lock (Gate)
+                foreach (var e in Entries)
+                    if (e.Domain == domain && e.Interface == iface && e.IsService == isService) names.Add(e.Name);
+            return names;
+        }
+
         public static IDisposable Join(int domain, string iface, string name, bool isService, object callbacks)
         {
             var entry = new Entry { Domain = domain, Interface = iface, Name = name, IsService = isService, Callbacks = new WeakReference<object>(callbacks) };
