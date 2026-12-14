@@ -82,6 +82,7 @@ internal static class OnboardApiControlPresets
         return new BowireControlElement(id, kind, e["Label"] ?? id, e["Orientation"], Flag(e["Centered"]), Flag(e["Springs"]))
         {
             Mission = Mission(e.GetSection("Mission"), id, problems, offers),
+            Guidance = Guidance(e.GetSection("Guidance"), problems),
         };
     }
 
@@ -147,6 +148,43 @@ internal static class OnboardApiControlPresets
 
     private static List<string> Texts(IConfigurationSection list)
         => list.GetChildren().Select(c => c.Value).OfType<string>().Where(v => v.Length > 0).ToList();
+
+    /// <summary>
+    /// #26: how Bowire flies the element's route on stick input (Bowire #1207), or none.
+    /// A number that is no number is a configuration problem; the element stays, unflown.
+    /// </summary>
+    private static BowireControlGuidance? Guidance(IConfigurationSection g, List<string> problems)
+    {
+        if (!g.Exists()) return null;
+        var numbers = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var key in GuidanceNumbers)
+        {
+            if (g[key] is null) continue;
+            if (!Number(g, key, problems, out var value)) return null;
+            numbers[key] = value;
+        }
+        double Of(string key) => numbers.GetValueOrDefault(key);
+        return new BowireControlGuidance
+        {
+            Forward = Axis(g.GetSection("Forward")),
+            Lateral = Axis(g.GetSection("Lateral")),
+            Yaw = Axis(g.GetSection("Yaw")),
+            Vertical = Axis(g.GetSection("Vertical")),
+            FullSpeedMps = Of("FullSpeedMps"),
+            FullYawDegPerS = Of("FullYawDegPerS"),
+            FullClimbMps = Of("FullClimbMps"),
+            SpeedLimitMps = Of("SpeedLimitMps"),
+            ArrivalToleranceM = Of("ArrivalToleranceM"),
+            SlowdownM = Of("SlowdownM"),
+            YawFullAtDeg = Of("YawFullAtDeg"),
+        };
+    }
+
+    private static readonly string[] GuidanceNumbers =
+        ["FullSpeedMps", "FullYawDegPerS", "FullClimbMps", "SpeedLimitMps", "ArrivalToleranceM", "SlowdownM", "YawFullAtDeg"];
+
+    private static BowireControlGuidanceAxis? Axis(IConfigurationSection a)
+        => string.IsNullOrEmpty(a["Input"]) ? null : new BowireControlGuidanceAxis(a["Input"]!, Flag(a["Invert"]));
 
     private static BowireControlBinding? Binding(IConfigurationSection b, List<string> problems)
     {

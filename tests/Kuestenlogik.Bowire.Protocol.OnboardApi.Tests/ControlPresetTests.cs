@@ -283,6 +283,63 @@ public sealed class ControlPresetTests : IAsyncDisposable
         Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
     }
 
+    // #26: a map flies its route on stick input with its guidance (Bowire #1207);
+    // an element read without it answered that the cockpit cannot fly a route.
+    private static Dictionary<string, string?> Flown()
+    {
+        var config = Stick();
+        config[$"{P}:Elements:3:Id"] = "map";
+        config[$"{P}:Elements:3:Kind"] = "kuestenlogik.map";
+        config[$"{P}:Elements:3:Guidance:Forward:Input"] = "left.y";
+        config[$"{P}:Elements:3:Guidance:Lateral:Input"] = "left.x";
+        config[$"{P}:Elements:3:Guidance:Yaw:Input"] = "right.x";
+        config[$"{P}:Elements:3:Guidance:Vertical:Input"] = "right.y";
+        config[$"{P}:Elements:3:Guidance:Vertical:Invert"] = "true";
+        config[$"{P}:Elements:3:Guidance:FullSpeedMps"] = "15";
+        config[$"{P}:Elements:3:Guidance:FullYawDegPerS"] = "90";
+        config[$"{P}:Elements:3:Guidance:FullClimbMps"] = "5";
+        config[$"{P}:Elements:3:Guidance:SpeedLimitMps"] = "10";
+        config[$"{P}:Elements:3:Guidance:ArrivalToleranceM"] = "4";
+        config[$"{P}:Elements:3:Guidance:SlowdownM"] = "25";
+        config[$"{P}:Elements:3:Guidance:YawFullAtDeg"] = "45";
+        return config;
+    }
+
+    [Fact]
+    public void ControlPresets_AMapsGuidance_IsReadWithItsAxesAndNumbers()
+    {
+        var plugin = Plugin(Flown());
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+
+        var map = Assert.Single(preset.Elements, e => e.Id == "map");
+        Assert.Equal(new BowireControlGuidance
+        {
+            Forward = new BowireControlGuidanceAxis("left.y"),
+            Lateral = new BowireControlGuidanceAxis("left.x"),
+            Yaw = new BowireControlGuidanceAxis("right.x"),
+            Vertical = new BowireControlGuidanceAxis("right.y", Invert: true),
+            FullSpeedMps = 15, FullYawDegPerS = 90, FullClimbMps = 5, SpeedLimitMps = 10,
+            ArrivalToleranceM = 4, SlowdownM = 25, YawFullAtDeg = 45,
+        }, map.Guidance);
+        Assert.Null(Assert.Single(preset.Elements, e => e.Id == "left").Guidance);
+        Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ControlPresets_AGuidanceNumberThatIsNoNumber_IsReportedAndTheMapKeptWithoutGuidance()
+    {
+        var config = Flown();
+        config[$"{P}:Elements:3:Guidance:FullSpeedMps"] = "fast";
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.Null(Assert.Single(preset.Elements, e => e.Id == "map").Guidance);
+        Assert.Contains($"{P}:Elements:3:Guidance:FullSpeedMps", plugin.Description, StringComparison.Ordinal);
+        Assert.Contains("'fast'", plugin.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ControlPresets_AnElementOfAnUnknownKind_IsReportedAsAConfigurationProblem()
     {
