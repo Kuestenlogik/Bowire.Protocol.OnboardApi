@@ -121,6 +121,80 @@ public sealed class ControlPresetTests : IAsyncDisposable
         Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
     }
 
+    /// <summary>A map whose route the target takes as a mission (plugin #23, Bowire #1208).</summary>
+    private static Dictionary<string, string?> MapWithMission()
+    {
+        var config = Stick();
+        const string M = $"{P}:Elements:3:Mission";
+        config[$"{P}:Elements:3:Id"] = "map";
+        config[$"{P}:Elements:3:Kind"] = "kuestenlogik.map";
+        config[$"{M}:Store:Service"] = "FakeCamera";
+        config[$"{M}:Store:Method"] = "ConfigZoomLevel";
+        config[$"{M}:Store:Template"] = """{"KeyName":"route","Mission":{"Actions":[]}}""";
+        config[$"{M}:WaypointsPath"] = "Mission.Actions";
+        config[$"{M}:WaypointTemplate"] = """{"Waypoint":[{"Position":{"Ellipsoidal":[{"Latitude":0,"Longitude":0,"Altitude":[40]}]}}]}""";
+        config[$"{M}:LatitudePath"] = "Waypoint[0].Position.Ellipsoidal[0].Latitude";
+        config[$"{M}:LongitudePath"] = "Waypoint[0].Position.Ellipsoidal[0].Longitude";
+        config[$"{M}:Perform:Service"] = "FakeCamera";
+        config[$"{M}:Perform:Method"] = "ConfigZoomLevel";
+        config[$"{M}:Perform:Template"] = """{"Name":"route","Mission":[]}""";
+        config[$"{M}:Abort:Service"] = "FakeCamera";
+        config[$"{M}:Abort:Method"] = "ConfigZoomLevel";
+        config[$"{M}:Abort:Template"] = """{"Name":"route"}""";
+        config[$"{M}:Status:Service"] = "FakeCamera";
+        config[$"{M}:Status:Method"] = "ReportZoomLevel";
+        config[$"{M}:Status:ValuePath"] = "Status.Info[Name=ActionIndex].LongValue[0]";
+        config[$"{M}:Status:Match"] = "Status.Name=route";
+        config[$"{M}:StatePath"] = "Status.Info[Name=State].StrValue";
+        config[$"{M}:DoneStates:0"] = "Completed";
+        config[$"{M}:StoppedStates:0"] = "Aborted";
+        config[$"{M}:StoppedStates:1"] = "Refused";
+        return config;
+    }
+
+    [Fact]
+    public void ControlPresets_AMapsMission_IsReadFromConfiguration()
+    {
+        var plugin = Plugin(MapWithMission());
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+
+        var mission = preset.Elements.Single(e => e.Id == "map").Mission;
+        Assert.NotNull(mission);
+        Assert.Equal(new BowireControlMissionCall("FakeCamera", "ConfigZoomLevel", """{"KeyName":"route","Mission":{"Actions":[]}}"""), mission.Store);
+        Assert.Equal(new BowireControlMissionCall("FakeCamera", "ConfigZoomLevel", """{"Name":"route","Mission":[]}"""), mission.Perform);
+        Assert.Equal(new BowireControlMissionCall("FakeCamera", "ConfigZoomLevel", """{"Name":"route"}"""), mission.Abort);
+        Assert.Equal(("Mission.Actions", "Waypoint[0].Position.Ellipsoidal[0].Latitude", "Waypoint[0].Position.Ellipsoidal[0].Longitude"),
+            (mission.WaypointsPath, mission.LatitudePath, mission.LongitudePath));
+        Assert.Null(mission.AltitudePath);
+        Assert.Equal(
+            new BowireControlFeed("map-mission", "map", "FakeCamera", "ReportZoomLevel", "{}", "Status.Info[Name=ActionIndex].LongValue[0]", 0, 0, null, "Status.Name=route"),
+            mission.Status);
+        Assert.Equal("Status.Info[Name=State].StrValue", mission.StatePath);
+        Assert.Equal(["Completed"], mission.DoneStates!);
+        Assert.Equal(["Aborted", "Refused"], mission.StoppedStates!);
+        Assert.False(mission.ContinuesWithoutOperator);
+        Assert.DoesNotContain("Mission", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Perform:Method", "ConfigNothing", "FakeCamera/ConfigNothing")]
+    [InlineData("Status:Service", "FakeRadar", "FakeRadar/ReportZoomLevel")]
+    [InlineData("StatePath", "", "StatePath is missing")]
+    [InlineData("Abort:Service", "", "Abort:Service is missing")]
+    public void ControlPresets_AMissionThatCannotBeUsed_IsLeftOutAndNamed(string key, string value, string named)
+    {
+        var config = MapWithMission();
+        config[$"{P}:Elements:3:Mission:{key}"] = value;
+
+        var plugin = Plugin(config);
+
+        var map = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets()).Elements.Single(e => e.Id == "map");
+        Assert.Null(map.Mission);
+        Assert.Contains(named, plugin.Description, StringComparison.Ordinal);
+        Assert.Contains($"The mission of {P}:Elements:3:Mission is left out", plugin.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ControlPresets_ABindingToAnUnknownServiceOrMethod_IsReportedAsAConfigurationProblem()
     {

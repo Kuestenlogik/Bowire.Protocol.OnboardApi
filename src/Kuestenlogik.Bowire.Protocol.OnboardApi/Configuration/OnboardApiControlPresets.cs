@@ -33,7 +33,7 @@ internal static class OnboardApiControlPresets
                 problems.Add($"A control preset is left out: {p.Path}:Id is missing.");
                 continue;
             }
-            var elements = Each(p.GetSection("Elements"), problems, Element);
+            var elements = Each(p.GetSection("Elements"), problems, (e, list) => Element(e, list, offers));
             presets.Add(new BowireControlPreset(
                 id,
                 p["DisplayName"] ?? id,
@@ -67,7 +67,7 @@ internal static class OnboardApiControlPresets
         return null;
     }
 
-    private static BowireControlElement? Element(IConfigurationSection e, List<string> problems)
+    private static BowireControlElement? Element(IConfigurationSection e, List<string> problems, Func<string, string, bool>? offers)
     {
         if (!Text(e, "Id", problems, out var id) || !Text(e, "Kind", problems, out var kind)) return null;
         // A kind of the panel's own, or an extension's: those carry a dot
@@ -79,8 +79,74 @@ internal static class OnboardApiControlPresets
                 + $"{string.Join(", ", BowireControlElementKinds.All)} nor an extension's kind (a name with a dot).");
             return null;
         }
-        return new BowireControlElement(id, kind, e["Label"] ?? id, e["Orientation"], Flag(e["Centered"]), Flag(e["Springs"]));
+        return new BowireControlElement(id, kind, e["Label"] ?? id, e["Orientation"], Flag(e["Centered"]), Flag(e["Springs"]))
+        {
+            Mission = Mission(e.GetSection("Mission"), id, problems, offers),
+        };
     }
+
+    /// <summary>
+    /// How the target takes the element's route as a mission and flies it itself
+    /// (Bowire #1208): the store, perform and abort calls, where the waypoints go in
+    /// the store request, and the status feed with the active waypoint and the
+    /// target's state. None when the element has no mission; a mission that cannot
+    /// be used is left out whole and named, so the map keeps its other parts.
+    /// </summary>
+    private static BowireControlMission? Mission(IConfigurationSection m, string element, List<string> problems, Func<string, string, bool>? offers)
+    {
+        if (!m.Exists()) return null;
+        var store = Call(m.GetSection("Store"), problems, offers);
+        var perform = Call(m.GetSection("Perform"), problems, offers);
+        var abort = Call(m.GetSection("Abort"), problems, offers);
+        var status = Status(m.GetSection("Status"), element, problems, offers);
+        if (store is null || perform is null || abort is null || status is null
+            || !Text(m, "WaypointsPath", problems, out var waypoints) || !Text(m, "WaypointTemplate", problems, out var waypoint)
+            || !Text(m, "LatitudePath", problems, out var latitude) || !Text(m, "LongitudePath", problems, out var longitude)
+            || !Text(m, "StatePath", problems, out var state))
+        {
+            problems.Add($"The mission of {m.Path} is left out; the map keeps its route without it.");
+            return null;
+        }
+        return new BowireControlMission
+        {
+            Store = store,
+            WaypointsPath = waypoints,
+            WaypointTemplate = waypoint,
+            LatitudePath = latitude,
+            LongitudePath = longitude,
+            AltitudePath = Optional(m["AltitudePath"]),
+            Perform = perform,
+            Abort = abort,
+            Status = status,
+            StatePath = state,
+            DoneStates = Texts(m.GetSection("DoneStates")),
+            StoppedStates = Texts(m.GetSection("StoppedStates")),
+            ContinuesWithoutOperator = Flag(m["ContinuesWithoutOperator"]),
+        };
+    }
+
+    private static BowireControlMissionCall? Call(IConfigurationSection c, List<string> problems, Func<string, string, bool>? offers)
+    {
+        if (!Text(c, "Service", problems, out var service) || !Text(c, "Method", problems, out var method)) return null;
+        var call = new BowireControlMissionCall(service, method, c["Template"] ?? "{}");
+        return Offered(call, c, problems, offers, x => (x.Service, x.Method));
+    }
+
+    /// <summary>The mission's status: a feed to the element, its value path naming the active waypoint.</summary>
+    private static BowireControlFeed? Status(IConfigurationSection f, string element, List<string> problems, Func<string, string, bool>? offers)
+    {
+        if (!Text(f, "Service", problems, out var service) || !Text(f, "Method", problems, out var method)
+            || !Text(f, "ValuePath", problems, out var valuePath))
+        {
+            return null;
+        }
+        var feed = new BowireControlFeed(f["Id"] ?? element + "-mission", element, service, method, f["Request"] ?? "{}", valuePath, 0, 0,
+            null, Optional(f["Match"]));
+        return Offered(feed, f, problems, offers, x => (x.Service, x.Method));
+    }
+
+    private static List<string> Texts(IConfigurationSection list)
+        => list.GetChildren().Select(c => c.Value).OfType<string>().Where(v => v.Length > 0).ToList();
 
     private static BowireControlBinding? Binding(IConfigurationSection b, List<string> problems)
     {
