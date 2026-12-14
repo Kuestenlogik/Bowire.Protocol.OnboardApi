@@ -102,6 +102,29 @@ The sample carries two presets for the twin:
 
 `NotifyAxisRotations` carries the client→service prefix: it turns the gimbal and is not a stream. The gimbal's rotations come back as `ReportAxisRotations`.
 
+### An agent flies the drone (MCP)
+
+An AI agent, for instance in VS Code, flies the twin through Bowire's MCP server with the same calls as the workbench: the connection's `AllowSend` and the plugin's other rules apply alike. Start the server over HTTP, with the plugin and a configuration such as the sample (as `appsettings.json` in the folder it runs in):
+
+```bash
+bowire --plugin-dir <folder with the plugin> mcp serve --bind http --port 5291
+```
+
+Use HTTP rather than stdio: the onboardapi runtime writes a DDS warning to the process's output, which breaks the protocol on stdio (Bowire#1231). VS Code takes the server in `.vscode/mcp.json`:
+
+```json
+{ "servers": { "bowire": { "type": "http", "url": "http://localhost:5291/mcp" } } }
+```
+
+Bowire 2.17 needs the fix of Bowire#1230 for its MCP tools to work. Then the agent, with `onboardapi://twin` as the URL and `onboardapi` as the protocol:
+
+1. reads where the drone is: `bowire.subscribe` on `CoordinateFrame/ReportPositions` for a short window (the entry whose `KeyId` starts with `Drone_`);
+2. hands it a route: `bowire.invoke` `MissionCtrl/ConfigStoreMission` with a mission of waypoint actions (the shapes of the sample preset's `Mission`), then `MissionCtrl/CmdPerformMission` with its name;
+3. follows it: `bowire.subscribe` on `MissionCtrl/ReportMissionStatus` until the current task's `State` is `Completed`, or stops it with `CmdAbortMission`;
+4. zooms: `bowire.invoke` `Camera/ConfigZoomLevel` with `{"Level": 4}`.
+
+A sample window starts a new subscription each time. Paging a stream up to its head and following it with a cursor is Bowire#1232.
+
 ### Twin tests
 
 `tests/Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests` run against your runtime and a running twin. They skip, saying what is missing, unless both are set:
