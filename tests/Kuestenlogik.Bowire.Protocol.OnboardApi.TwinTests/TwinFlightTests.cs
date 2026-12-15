@@ -14,6 +14,7 @@ namespace Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests;
 /// The twin's README documents what it receives (axes 0–6, rotations, zoom
 /// 0–7), not what it reports: a test that sees no report fails saying so.
 /// </summary>
+[Collection(TheDrone.Name)]
 public sealed class TwinFlightTests
 {
     private const string Stick = "HidJoystick";

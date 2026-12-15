@@ -15,6 +15,7 @@ namespace Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests;
 /// status to done, or aborted. The requests are built from the preset the way
 /// Bowire builds them, so the preset's shapes are what is tested.
 /// </summary>
+[Collection(TheDrone.Name)]
 public sealed class TwinMissionTests
 {
     private const string Positions = "CoordinateFrame";
@@ -66,7 +67,7 @@ public sealed class TwinMissionTests
         {
             await StartAsync(twin, mission, route);
             var (state, active) = await UntilEndAsync(status, mission, deadline);
-            Assert.Equal("Completed", state);
+            Assert.True(state == "Completed", $"The route ended {state}.");
             Assert.Equal([0, 1, 2], active.Distinct().Where(i => i >= 0).Order());
         }
 
@@ -76,7 +77,7 @@ public sealed class TwinMissionTests
             await UntilActiveAsync(status, mission, deadline);
             await twin.SendAsync(mission.Abort!.Service, mission.Abort.Method, mission.Abort.Template, Ct);
             var (state, _) = await UntilEndAsync(status, mission, deadline);
-            Assert.Contains(state, mission.StoppedStates!);
+            Assert.Contains(state.Split(' ')[0], mission.StoppedStates!);
         }
     }
 
@@ -109,18 +110,27 @@ public sealed class TwinMissionTests
         await twin.SendAsync(mission.Perform!.Service, mission.Perform.Method, mission.Perform.Template, Ct);
     }
 
+    /// <summary>
+    /// Follows the mission until it ends. The twin repeats its last status at an interval, so the stream opens with the
+    /// end of the mission flown before under the same name: an end counts only once this mission was seen running.
+    /// </summary>
     private static async Task<(string State, List<int> Active)> UntilEndAsync(Frames status, BowireControlMission mission, TimeSpan deadline)
     {
         using var cts = new CancellationTokenSource(deadline);
         var active = new List<int>();
         var states = new List<string>();
+        var running = false;
         while (true)
         {
             Assert.False(cts.IsCancellationRequested, $"The mission did not end within {deadline.TotalSeconds:0} s; states seen: {string.Join(", ", states.Distinct())}.");
-            if (Read(await status.NextAsync(deadline), mission) is not var (state, index)) continue;
+            var frame = await status.NextAsync(deadline);
+            if (Read(frame, mission) is not var (state, index)) continue;
             states.Add(state);
+            var ended = mission.DoneStates!.Contains(state) || mission.StoppedStates!.Contains(state);
+            if (!ended) running = true;
+            if (!running) continue;
             active.Add(index);
-            if (mission.DoneStates!.Contains(state) || mission.StoppedStates!.Contains(state)) return (state, active);
+            if (ended) return (WithReason(frame, state), active);
         }
     }
 
@@ -133,6 +143,13 @@ public sealed class TwinMissionTests
             if (Read(await status.NextAsync(deadline), mission) is ("Executing", >= 0)) return;
         }
     }
+
+    /// <summary>The twin's reason for an end other than done, after the state: "Aborted (taken over by the joystick)".</summary>
+    private static string WithReason(JsonElement frame, string state)
+        => At(JsonNode.Parse(frame.GetRawText()), ReasonPath)?.ToString() is { Length: > 0 } reason ? $"{state} ({reason})" : state;
+
+    /// <summary>Where the twin reports why a mission ended or a command was refused.</summary>
+    private const string ReasonPath = "MissionStatus.CurrentAction.CurrentTask.AdditionalInfo[Name=Reason].StrValue";
 
     /// <summary>A status message of this mission: its state and active waypoint.</summary>
     private static (string State, int Active)? Read(JsonElement frame, BowireControlMission mission)
