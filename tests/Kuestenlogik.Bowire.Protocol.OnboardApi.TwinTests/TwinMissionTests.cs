@@ -94,9 +94,13 @@ public sealed class TwinMissionTests
         }
     }
 
-    /// <summary>Store and perform, as Bowire does: the waypoint template filled per point, the list put at its path.</summary>
-    private static async Task StartAsync(Twin twin, BowireControlMission mission, IReadOnlyList<(double Lat, double Lon)> route)
+    /// <summary>
+    /// Store and perform, as Bowire does: the waypoint template filled per point, the list put at its path. The twin
+    /// reports a stored mission back; the perform goes out once it has, so a store that never arrived is named.
+    /// </summary>
+    private static async Task StartAsync(Twin twin, BowireControlMission mission, (double Lat, double Lon)[] route)
     {
+        await using var stored = await twin.SubscribeAsync(mission.Store!.Service, "ReportStoredMission", Ct);
         var store = JsonNode.Parse(mission.Store!.Template)!;
         var list = (JsonArray)At(store, mission.WaypointsPath)!;
         foreach (var (lat, lon) in route)
@@ -107,7 +111,23 @@ public sealed class TwinMissionTests
             list.Add(point);
         }
         await twin.SendAsync(mission.Store.Service, mission.Store.Method, store.ToJsonString(), Ct);
+        await UntilStoredAsync(twin, stored, mission, route[0].Lat);
         await twin.SendAsync(mission.Perform!.Service, mission.Perform.Method, mission.Perform.Template, Ct);
+    }
+
+    /// <summary>Waits for the twin's report of the mission just stored: its first waypoint's latitude tells it from an older one.</summary>
+    private static async Task UntilStoredAsync(Twin twin, Frames stored, BowireControlMission mission, double latitude)
+    {
+        using var cts = new CancellationTokenSource(twin.Deadline);
+        var seen = new List<string>();
+        while (true)
+        {
+            Assert.False(cts.IsCancellationRequested, $"The twin did not report the stored mission within {twin.Deadline.TotalSeconds:0} s; reports seen: {string.Join(" | ", seen)}");
+            var report = JsonNode.Parse((await stored.NextAsync(twin.Deadline)).GetRawText());
+            seen.Add(report?.ToJsonString() ?? "");
+            var first = (At(report, mission.WaypointsPath) as JsonArray)?.FirstOrDefault();
+            if (At(first, mission.LatitudePath) is { } lat && Math.Abs(lat.GetValue<double>() - latitude) < 1e-9) return;
+        }
     }
 
     /// <summary>
