@@ -10,7 +10,7 @@ Everything comes from configuration under `Bowire:Plugins:OnboardApi` (an `appse
 |---|---|
 | `RuntimePath` | The `onboardapidotnet` `.nupkg`, or the folder it was extracted to. A package is extracted once under `%LOCALAPPDATA%/Bowire/onboardapi/<hash>`. The native libraries for this platform (`runtimes/<rid>/native`) are loaded from there. |
 | `Connections:N:Name` | The connection's name; the workbench reaches it as `onboardapi://<name>`. |
-| `Connections:N:DomainId` | The DDS domain. Network settings beyond the domain go through `CYCLONEDDS_URI`, as the runtime documents. |
+| `Connections:N:DomainId` | The DDS domain. Network settings beyond the domain go through `CYCLONEDDS_URI`, as the runtime documents. When `CYCLONEDDS_URI` is not set, the plugin sets it to `<Tracing><OutputFile>stderr</OutputFile></Tracing>` before the runtime loads, so CycloneDDS logs to standard error and never into the standard output of `bowire mcp serve` over stdio; everything else keeps CycloneDDS's defaults. A configuration of your own should do the same. |
 | `Connections:N:AllowSend` | Off by default. Without it every send is refused, naming this key. |
 | `Connections:N:TrustedNetwork` | Mark the connection's network as isolated. Sending without it is reported by the security check `ONBOARDAPI-SEND-UNTRUSTED` (critical): DDS carries no authentication here, so anyone on the segment can send too. |
 | `Connections:N:ReachabilityIntervalMs` | How often the control panel's reachability watch looks at DDS discovery, in milliseconds. Absent or `0`: one look when the panel opens and one at each Take control. |

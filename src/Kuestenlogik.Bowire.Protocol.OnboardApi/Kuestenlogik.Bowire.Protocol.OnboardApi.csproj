@@ -5,6 +5,8 @@
     <PackageId>Kuestenlogik.Bowire.Protocol.OnboardApi</PackageId>
     <PackageTags>bowire;bowire-plugin;onboardapi;dds;robotics;developer-tools</PackageTags>
     <IsPackable>true</IsPackable>
+    <!-- The source-generated P/Invoke of NativeEnvironment (#25). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
