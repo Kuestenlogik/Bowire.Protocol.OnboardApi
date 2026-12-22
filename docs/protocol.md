@@ -36,7 +36,10 @@ An endpoint offers what its role sends as a method with a form, and what it rece
 - The runtime's list classes are repeated fields in the form.
 - A send has no reply; its result is `{}`. What comes back arrives on a stream.
 - Each stream buffers 256 messages and drops the oldest when the reader falls behind.
-- A channel sends message after message through the same guard and log as a single send.
+- A channel sends message after message through the same guard and log as a single send. A message it cannot read (bad JSON, an explicit `null` for a parameter, a value a runtime type or its property setter refuses) is answered as invalid input naming the parameter, and the channel goes on.
+- A name with underscores keeps the runtime's spelling; the form's spelling of it (`Key_axis` sent as `KeyAxis`) is taken too.
+- A callback class the plugin cannot subclass faithfully is refused by name: a message with a `ref`, `out` or pointer parameter, two messages of one name, or a public abstract member that is no message.
+- An endpoint that is disposed refuses sends and subscriptions at once; a send never runs on a disposed endpoint.
 
 Endpoints are created on first use and disposed with the plugin; the runtime's clients and services are `IDisposable`.
 
