@@ -217,6 +217,57 @@ public sealed class ProtocolTests : IAsyncDisposable
         Assert.DoesNotContain(entry.State, kv => kv.Value?.ToString()?.Contains("0.123456", StringComparison.Ordinal) == true);
     }
 
+    /// <summary>#10: a refused attempt writes an audit line too, with the reason and never the payload.</summary>
+    [Fact]
+    public async Task Invoke_Refused_IsAuditedWithItsReasonAndWithoutThePayload()
+    {
+        var plugin = Plugin(allowSend: false);
+
+        await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": 0, "Value": 0.654321 } }"""], false, null, Ct));
+
+        var entry = Assert.Single(_log.Entries, e => e.EventId == 4105);
+        Assert.Contains("ReportAxis", entry.Text, StringComparison.Ordinal);
+        Assert.Contains("lab", entry.Text, StringComparison.Ordinal);
+        Assert.Contains("AllowSend", entry.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("0.654321", entry.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(_log.Entries, e => e.EventId == 4100);
+    }
+
+    /// <summary>#10: an attempt the codec cannot read is audited as not sent.</summary>
+    [Fact]
+    public async Task Invoke_AnUnreadableMessage_IsAuditedAsNotSent()
+    {
+        var plugin = Plugin();
+
+        await Assert.ThrowsAsync<BowireInvocationException>(() => plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+            ["""{ "Axis": { "KeyAxisIndex": "zero" } }"""], false, null, Ct));
+
+        var entry = Assert.Single(_log.Entries, e => e.EventId == 4105);
+        Assert.Contains("KeyAxisIndex", entry.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10: a runtime that does not load names the setting and is logged.</summary>
+    [Fact]
+    public async Task Initialize_ARuntimeThatDoesNotLoad_NamesTheSettingAndIsLogged()
+    {
+        var empty = Directory.CreateTempSubdirectory("onboardapi-broken-").FullName;
+        try
+        {
+            var plugin = Plugin(runtimePath: empty);
+
+            Assert.Contains("Bowire:Plugins:OnboardApi:RuntimePath", plugin.Status, StringComparison.Ordinal);
+            var entry = Assert.Single(_log.Entries, e => e.EventId == 4106);
+            Assert.Contains(empty, entry.Text, StringComparison.Ordinal);
+            Assert.Contains("lib/netstandard2.1/onboardapidotnet.dll", entry.Text, StringComparison.Ordinal);
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            Directory.Delete(empty, recursive: true);
+        }
+    }
+
     // Review Focus 1: a broken runtime path leaves the plugin quiet and explained.
     [Fact]
     public async Task Discover_RuntimeMissingOrBroken_NoExceptionReachesTheCaller()

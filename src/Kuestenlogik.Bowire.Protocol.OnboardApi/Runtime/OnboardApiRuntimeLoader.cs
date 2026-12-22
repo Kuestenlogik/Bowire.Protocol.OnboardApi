@@ -103,9 +103,17 @@ internal static class OnboardApiRuntimeLoader
         if (!Directory.Exists(folder))
         {
             var staging = folder + ".partial-" + Guid.NewGuid().ToString("N");
-            ZipFile.ExtractToDirectory(nupkg, staging);
-            try { Directory.Move(staging, folder); }
-            catch (IOException) when (Directory.Exists(folder)) { Directory.Delete(staging, recursive: true); }
+            try
+            {
+                ZipFile.ExtractToDirectory(nupkg, staging);
+                try { Directory.Move(staging, folder); }
+                catch (IOException) when (Directory.Exists(folder)) { /* another load won; ours is removed below */ }
+            }
+            finally
+            {
+                // #10: a failed or lost extraction leaves no .partial-* folder behind.
+                if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            }
         }
         return folder;
     }
@@ -116,13 +124,28 @@ internal static class OnboardApiRuntimeLoader
         protected override Assembly? Load(AssemblyName assemblyName) => null;
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+            => NativeFile(nativeFolder, unmanagedDllName) is { } file ? LoadUnmanagedDllFromPath(file) : IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// The native library <paramref name="name"/> names in <paramref name="folder"/>: the name as
+    /// given, a <c>.dll</c>, or a shared object with or without <c>lib</c> and with or without a
+    /// version (<c>libddsc.so</c>, <c>libddsc.so.0</c>, <c>libddsc.so.0.11.0</c>), the shortest
+    /// version first (#10).
+    /// </summary>
+    internal static string? NativeFile(string folder, string name)
+    {
+        if (!Directory.Exists(folder)) return null;
+        var bare = name.EndsWith(".so", StringComparison.Ordinal) ? name[..^3] : name;
+        var stem = bare.StartsWith("lib", StringComparison.Ordinal) ? bare[3..] : bare;
+        foreach (var candidate in new[] { name, name + ".dll", stem + ".dll", "lib" + stem + ".so", stem + ".so" })
         {
-            foreach (var candidate in new[] { unmanagedDllName, unmanagedDllName + ".dll", "lib" + unmanagedDllName + ".so" })
-            {
-                var file = Path.Combine(nativeFolder, candidate);
-                if (File.Exists(file)) return LoadUnmanagedDllFromPath(file);
-            }
-            return IntPtr.Zero;
+            var file = Path.Combine(folder, candidate);
+            if (File.Exists(file)) return file;
         }
+        return Directory.EnumerateFiles(folder, "lib" + stem + ".so.*")
+            .Concat(Directory.EnumerateFiles(folder, stem + ".so.*"))
+            .OrderBy(f => f.Length).ThenBy(f => f, StringComparer.Ordinal)
+            .FirstOrDefault();
     }
 }

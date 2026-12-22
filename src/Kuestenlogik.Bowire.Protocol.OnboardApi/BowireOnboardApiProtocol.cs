@@ -90,7 +90,8 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
             var runtime = OnboardApiRuntimeLoader.TryLoad(_options.RuntimePath, out var problem);
             if (runtime is null)
             {
-                Status = problem;
+                Status = $"{problem} Set {OnboardApiOptions.SectionName}:RuntimePath to the onboardapidotnet .nupkg or its extracted folder.";
+                LogRuntimeNotLoaded(_logger, _options.RuntimePath, Status);
                 return;
             }
             _endpoints = new OnboardApiEndpoints(OnboardApiCatalogue.Read(runtime.Assembly));
@@ -103,7 +104,8 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            Status = $"The onboardapi runtime at '{_options.RuntimePath}' could not be loaded: {ex.Message}";
+            Status = $"The onboardapi runtime at '{_options.RuntimePath}' ({OnboardApiOptions.SectionName}:RuntimePath) could not be loaded: {ex.Message}";
+            LogRuntimeNotLoaded(_logger, _options.RuntimePath, Status, ex);
         }
     }
 
@@ -268,6 +270,20 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
 
     private async Task SendAsync(OnboardApiConnection connection, OnboardApiEndpointConfig config, string message, string json)
     {
+        try
+        {
+            await SendCheckedAsync(connection, config, message, json).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // #10: a refused or failed attempt is audited too, never with its payload.
+            LogNotSent(_logger, connection.Name, connection.DomainId, config.Interface, message, ex.Message);
+            throw;
+        }
+    }
+
+    private async Task SendCheckedAsync(OnboardApiConnection connection, OnboardApiEndpointConfig config, string message, string json)
+    {
         CheckSendable(connection, config, message);
         var endpoint = _endpoints!.Get(connection, config);
         object?[] args;
@@ -291,6 +307,13 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     [LoggerMessage(EventId = 4100, Level = LogLevel.Information,
         Message = "onboardapi sent {Interface}/{Message} on connection {Connection} (domain {DomainId}), {Bytes} bytes")]
     private static partial void LogSent(ILogger logger, string connection, int domainId, string @interface, string message, int bytes);
+
+    [LoggerMessage(EventId = 4105, Level = LogLevel.Warning,
+        Message = "onboardapi did not send {Interface}/{Message} on connection {Connection} (domain {DomainId}): {Reason}")]
+    private static partial void LogNotSent(ILogger logger, string connection, int domainId, string @interface, string message, string reason);
+
+    [LoggerMessage(EventId = 4106, Level = LogLevel.Error, Message = "onboardapi runtime at {Path} not loaded: {Problem}")]
+    private static partial void LogRuntimeNotLoaded(ILogger logger, string path, string problem, Exception? exception = null);
 
     [LoggerMessage(EventId = 4102, Level = LogLevel.Warning, Message = "onboardapi configuration: {Problem}")]
     private static partial void LogConfigurationProblem(ILogger logger, string problem);
