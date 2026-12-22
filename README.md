@@ -40,4 +40,4 @@ The unit tests run on a fake runtime written from the documented API. The twin t
 
 ## Releases
 
-A tag `vX.Y.Z` (or `vX.Y.Z-rc.N`) runs `.github/workflows/release.yml`: build and test, pack, push the package to GitHub Packages and, once the repository variable `NUGET_USER` names the nuget.org account with a Trusted Publishing policy for this workflow, to nuget.org, then a GitHub release with the package attached. The package never contains the onboardapi runtime.
+A tag `vX.Y.Z` (or `vX.Y.Z-rc.N`) runs `.github/workflows/release.yml`: build and test, pack, push the package to GitHub Packages and, once the repository variable `NUGET_USER` names the nuget.org account with a Trusted Publishing policy for this workflow, to nuget.org, then a GitHub release with the package attached. The package never contains the onboardapi runtime. The repository takes part in Bowire's release cascade (topic `bowire-cascade`): a Bowire release opens a PR that bumps the `Kuestenlogik.Bowire*` packages, its merge tags the next patch version, and a successful release raises the local version floor.
