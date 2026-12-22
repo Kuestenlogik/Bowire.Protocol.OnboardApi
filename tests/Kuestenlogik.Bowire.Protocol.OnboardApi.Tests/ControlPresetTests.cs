@@ -355,6 +355,74 @@ public sealed class ControlPresetTests : IAsyncDisposable
         Assert.Contains("'horizon'", plugin.Description, StringComparison.Ordinal);
     }
 
+    /// <summary>#21: an element's group and its row and column there (Bowire #1203, #1204).</summary>
+    [Fact]
+    public void ControlPresets_AnElementsGroupRowAndColumn_AreRead()
+    {
+        var config = Stick();
+        config[$"{P}:Elements:0:Group"] = "Flight";
+        config[$"{P}:Elements:0:Row"] = "1";
+        config[$"{P}:Elements:0:Column"] = "2";
+
+        var plugin = Plugin(config);
+
+        var elements = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets()).Elements;
+        Assert.Equal(("Flight", 1, 2), (elements[0].Group, elements[0].Row, elements[0].Column));
+        Assert.Equal((null, 0, 0), (elements[1].Group, elements[1].Row, elements[1].Column));
+        Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Row", "first")]
+    [InlineData("Column", "-1")]
+    public void ControlPresets_ARowOrColumnThatIsNoPlace_IsReportedAndTheElementLeftOut(string key, string value)
+    {
+        var config = Stick();
+        config[$"{P}:Elements:1:{key}"] = value;
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.DoesNotContain(preset.Elements, e => e.Id == "zoom");
+        Assert.Contains($"{P}:Elements:1:{key} must be a whole number", plugin.Description, StringComparison.Ordinal);
+    }
+
+    /// <summary>#32: a binding that sends a choice as text (Bowire #1246), such as a camera's channel.</summary>
+    [Fact]
+    public void ControlPresets_ABindingsChoices_AreRead()
+    {
+        var config = Stick();
+        config[$"{P}:Bindings:1:Choices:0"] = "Daylight";
+        config[$"{P}:Bindings:1:Choices:1"] = "Infrared";
+        config[$"{P}:Bindings:1:Max"] = "1";
+
+        var plugin = Plugin(config);
+
+        var bindings = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets()).Bindings;
+        Assert.Equal(["Daylight", "Infrared"], bindings[1].Choices!);
+        Assert.Null(bindings[0].Choices);
+        Assert.DoesNotContain("ControlPresets", plugin.Description, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Max", "7.5")]
+    [InlineData("Max", "2")]
+    [InlineData("Neutral", "-1")]
+    public void ControlPresets_ChoicesWithARangeOutsideTheirIndices_AreReportedAndTheBindingLeftOut(string key, string value)
+    {
+        var config = Stick();
+        config[$"{P}:Bindings:1:Choices:0"] = "Daylight";
+        config[$"{P}:Bindings:1:Choices:1"] = "Infrared";
+        config[$"{P}:Bindings:1:Max"] = "1";
+        config[$"{P}:Bindings:1:{key}"] = value;
+
+        var plugin = Plugin(config);
+
+        var preset = Assert.Single(((IBowireControlPresets)plugin).GetControlPresets());
+        Assert.DoesNotContain(preset.Bindings, b => b.Id == "zoom");
+        Assert.Contains($"{P}:Bindings:1 has 2 choices", plugin.Description, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("1:Value", null, "1:Value is missing")]
     [InlineData("0:Value", "level", "0:Value")]
