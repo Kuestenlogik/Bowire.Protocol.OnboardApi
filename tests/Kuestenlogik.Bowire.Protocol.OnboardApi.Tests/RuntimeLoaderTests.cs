@@ -92,4 +92,47 @@ public sealed class RuntimeLoaderTests : IDisposable
         foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
             File.Copy(file, file.Replace(from, to, StringComparison.Ordinal));
     }
+    /// <summary>#10: unversioned and versioned shared objects are found, the shortest version first.</summary>
+    [Theory]
+    [InlineData("ddsc", "libddsc.so")]
+    [InlineData("ddsc", "libddsc.so.0")]
+    [InlineData("libddsc.so", "libddsc.so.0")]
+    [InlineData("ddsc", "ddsc.dll")]
+    [InlineData("onboardapi_native", "onboardapi_native.so")]
+    public void NativeFile_FindsTheLibraryUnderItsPlatformsName(string requested, string present)
+    {
+        File.WriteAllText(Path.Combine(_temp, present), "");
+
+        Assert.Equal(Path.Combine(_temp, present), OnboardApiRuntimeLoader.NativeFile(_temp, requested));
+    }
+
+    [Fact]
+    public void NativeFile_SeveralVersions_TakesTheShortest()
+    {
+        foreach (var name in new[] { "libddsc.so.0.11.0", "libddsc.so.0" })
+            File.WriteAllText(Path.Combine(_temp, name), "");
+
+        Assert.Equal(Path.Combine(_temp, "libddsc.so.0"), OnboardApiRuntimeLoader.NativeFile(_temp, "ddsc"));
+    }
+
+    [Fact]
+    public void NativeFile_NothingThere_IsNull()
+    {
+        Assert.Null(OnboardApiRuntimeLoader.NativeFile(_temp, "ddsc"));
+        Assert.Null(OnboardApiRuntimeLoader.NativeFile(Path.Combine(_temp, "missing"), "ddsc"));
+    }
+
+    /// <summary>#10: a package that cannot be extracted leaves no <c>.partial-*</c> folder behind.</summary>
+    [Fact]
+    public void TryLoad_APackageThatIsNoZip_LeavesNoPartialFolder()
+    {
+        var nupkg = Path.Combine(_temp, "broken.nupkg");
+        File.WriteAllText(nupkg, "not a zip");
+        var extractRoot = Path.Combine(_temp, "extract");
+        Directory.CreateDirectory(extractRoot);
+
+        Assert.ThrowsAny<InvalidDataException>(() => OnboardApiRuntimeLoader.TryLoad(nupkg, out _, extractRoot));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(extractRoot));
+    }
 }
