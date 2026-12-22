@@ -11,7 +11,7 @@ Everything comes from configuration under `Bowire:Plugins:OnboardApi` (an `appse
 | `RuntimePath` | The `onboardapidotnet` `.nupkg`, or the folder it was extracted to. A package is extracted once under `%LOCALAPPDATA%/Bowire/onboardapi/<hash>`. The native libraries for this platform (`runtimes/<rid>/native`) are loaded from there. |
 | `Connections:N:Name` | The connection's name; the workbench reaches it as `onboardapi://<name>`. |
 | `Connections:N:DomainId` | The DDS domain. Network settings beyond the domain go through `CYCLONEDDS_URI`, as the runtime documents. When `CYCLONEDDS_URI` is not set, the plugin sets it to `<Tracing><OutputFile>stderr</OutputFile></Tracing>` before the runtime loads, so CycloneDDS logs to standard error and never into the standard output of `bowire mcp serve` over stdio; everything else keeps CycloneDDS's defaults. A configuration of your own should do the same. |
-| `Connections:N:AllowSend` | Off by default. Without it every send is refused, naming this key. |
+| `Connections:N:AllowSend` | Off by default. Without it every send is refused, naming this key. Every send writes an audit line (EventId 4100); a refused or failed attempt writes one with its reason (4105). Neither carries the payload. |
 | `Connections:N:TrustedNetwork` | Mark the connection's network as isolated. Sending without it is reported by the security check `ONBOARDAPI-SEND-UNTRUSTED` (critical): DDS carries no authentication here, so anyone on the segment can send too. |
 | `Connections:N:ReachabilityIntervalMs` | How often the control panel's reachability watch looks at DDS discovery, in milliseconds. Absent or `0`: one look when the panel opens and one at each Take control. |
 | `Connections:N:DiscoverySettleMs` | How long after the plugin's discovery session opens an empty result reads as unknown rather than unreachable, in milliseconds. DDS needs a moment to see a domain; absent or `0` reads an empty result as unreachable at once. |
@@ -19,7 +19,7 @@ Everything comes from configuration under `Bowire:Plugins:OnboardApi` (an `appse
 | `Connections:N:Endpoints:M:InstanceName` | The instance name the endpoint is created with. |
 | `Connections:N:Endpoints:M:Role` | `Client` or `Service`: Bowire's own role on that interface. |
 
-When the runtime is missing or cannot be loaded, the plugin stays quiet and the protocol's description says why.
+When the runtime is missing or cannot be loaded, the plugin stays quiet and the protocol's description says why, naming `RuntimePath`; a runtime that does not load is logged as an error (EventId 4106). The natives are found as `<name>`, `<name>.dll`, or as a shared object with or without `lib` and with or without a version (`libddsc.so.0`), the shortest version first. A package that cannot be extracted leaves no half-extracted folder behind.
 
 ## Roles and messages
 
@@ -89,7 +89,7 @@ The sample carries two presets for the twin:
 
 ## The digital twin
 
-[`samples/appsettings.twin.json`](../samples/appsettings.twin.json) configures the onboardapi digital twin as its documentation describes it: domain 2, instance names equal to the interface names. The twin opens `HidJoystick` as a client and `Camera`, `CoordinateFrame`, `MultiMount` and `ObjectManager` as services, so Bowire takes the opposite roles:
+[`samples/appsettings.twin.json`](../samples/appsettings.twin.json) configures the onboardapi digital twin as its documentation describes it: domain 2, instance names equal to the interface names. It allows sending but leaves `TrustedNetwork` off, so a copy of it shows the `ONBOARDAPI-SEND-UNTRUSTED` finding until you set it on for a segment you know is isolated. The twin opens `HidJoystick` as a client and `Camera`, `CoordinateFrame`, `MultiMount` and `ObjectManager` as services, so Bowire takes the opposite roles:
 
 | Goal | Service in Bowire | Message |
 |---|---|---|
