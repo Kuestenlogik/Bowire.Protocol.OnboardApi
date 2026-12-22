@@ -60,17 +60,21 @@ jobs:
         run: dotnet nuget push "artifacts/packages/*.nupkg" --source "https://nuget.pkg.github.com/Kuestenlogik/index.json" --api-key ${{ secrets.GITHUB_TOKEN }} --skip-duplicate
 
       # nuget.org, through Trusted Publishing (no stored key): the policy on
-      # nuget.org trusts this repository's release.yml.
+      # nuget.org trusts this repository's release.yml. Off until the
+      # repository variable ONBOARDAPI_PUBLISH_TO_NUGET is 'true': the plugin
+      # works with a runtime under a third-party licence, and nothing goes to
+      # a public feed before the licensing is settled. NUGET_USER alone (set
+      # for the whole organisation) does not switch it on.
       # The temporary key lives one hour, so it is fetched right before the push.
       - name: nuget.org login (OIDC → temporary API key)
-        if: ${{ github.ref_type == 'tag' && vars.NUGET_USER != '' }}
+        if: ${{ github.ref_type == 'tag' && vars.NUGET_USER != '' && vars.ONBOARDAPI_PUBLISH_TO_NUGET == 'true' }}
         id: nuget-login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ vars.NUGET_USER }}
 
       - name: Publish to nuget.org
-        if: ${{ github.ref_type == 'tag' && vars.NUGET_USER != '' }}
+        if: ${{ github.ref_type == 'tag' && vars.NUGET_USER != '' && vars.ONBOARDAPI_PUBLISH_TO_NUGET == 'true' }}
         # No separate .snupkg push — Directory.Build.props sets
         # DebugType=embedded so debug info ships inside the .nupkg
         # itself. Avoids nuget.org's symbol-validation failures that
