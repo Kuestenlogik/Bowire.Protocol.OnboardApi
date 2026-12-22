@@ -34,40 +34,42 @@ internal static class OnboardApiMessageCodec
     public static object?[] ToArguments(OnboardApiMessage message, string json)
     {
         ArgumentNullException.ThrowIfNull(message);
-        JsonElement root;
+        JsonObject root;
         try
         {
-            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
-            root = doc.RootElement.Clone();
+            root = JsonNode.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json) as JsonObject
+                ?? throw new ArgumentException($"The {message.Name} message must be a JSON object with one property per parameter.", nameof(json));
         }
         catch (JsonException ex)
         {
             throw new ArgumentException($"The {message.Name} message is not valid JSON: {ex.Message}", nameof(json), ex);
         }
-        if (root.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException($"The {message.Name} message must be a JSON object with one property per parameter.", nameof(json));
 
-        var known = message.Parameters.Select(p => p.Name).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        foreach (var property in root.EnumerateObject())
+        var parameters = message.Parameters.Select((p, i) => (Name: p.Name ?? $"arg{i}", Type: p.ParameterType)).ToList();
+        Respell(root, parameters.Select(p => p.Name).ToList());
+        var known = parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var (property, _) in root)
         {
-            if (!known.Contains(property.Name))
+            if (!known.Contains(property))
             {
                 throw new ArgumentException(
-                    $"{message.Name} has no parameter '{property.Name}'; it takes {string.Join(", ", known)}.", nameof(json));
+                    $"{message.Name} has no parameter '{property}'; it takes {string.Join(", ", known)}.", nameof(json));
             }
         }
 
-        var args = new object?[message.Parameters.Count];
+        var args = new object?[parameters.Count];
         for (var i = 0; i < args.Length; i++)
         {
-            var parameter = message.Parameters[i];
-            var name = parameter.Name ?? $"arg{i}";
-            var type = parameter.ParameterType;
-            if (!root.TryGetProperty(name, out var value))
+            var (name, type) = parameters[i];
+            if (!root.TryGetPropertyValue(name, out var value))
             {
                 args[i] = DefaultFor(type);
                 continue;
             }
+            // #10: an explicit null is no value; the runtime would get null where it expects one.
+            if (value is null)
+                throw new ArgumentException($"{name}: null is not a value; leave the parameter out to send its default.", nameof(json));
+            Respell(value, type);
             try
             {
                 args[i] = value.Deserialize(type, s_options);
@@ -76,9 +78,63 @@ internal static class OnboardApiMessageCodec
             {
                 throw new ArgumentException($"{name}{FieldPath(ex.Path)}: {ex.Message}", nameof(json), ex);
             }
+            catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or FormatException or OverflowException
+                or ArgumentException or System.Reflection.TargetInvocationException)
+            {
+                // #10: whatever a runtime type or its property setter throws while it is filled is bad input
+                // for this parameter, so a channel answers sendRejected and keeps going.
+                var reason = ex is System.Reflection.TargetInvocationException { InnerException: { } inner } ? inner.Message : ex.Message;
+                throw new ArgumentException($"{name}: {reason}", nameof(json), ex);
+            }
         }
         return args;
     }
+
+    /// <summary>
+    /// #10: the workbench form camel-cases a name with underscores (<c>Key_axis</c> becomes
+    /// <c>KeyAxis</c>). A property that is no name of <paramref name="type"/> but is such a
+    /// spelling of one is renamed back, at every depth, so the strict codec takes it.
+    /// </summary>
+    private static void Respell(JsonNode node, Type type)
+    {
+        if (node is JsonArray array)
+        {
+            if (OnboardApiListConverter.ElementType(type) is { } element)
+            {
+                foreach (var item in array)
+                {
+                    if (item is not null) Respell(item, element);
+                }
+            }
+            return;
+        }
+        if (node is not JsonObject obj) return;
+        var properties = type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p => p.GetIndexParameters().Length == 0)
+            .ToList();
+        Respell(obj, properties.Select(p => p.Name).ToList());
+        foreach (var property in properties)
+        {
+            if (obj[property.Name] is { } child) Respell(child, property.PropertyType);
+        }
+    }
+
+    private static void Respell(JsonObject obj, IReadOnlyList<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.ContainsKey(name) || !name.Contains('_', StringComparison.Ordinal)) continue;
+            var spelled = CamelCased(name);
+            if (spelled == name || !obj.ContainsKey(spelled)) continue;
+            var value = obj[spelled];
+            obj.Remove(spelled);
+            obj[name] = value;
+        }
+    }
+
+    /// <summary>The workbench form's spelling: an underscore before a lower-case letter is dropped and the letter raised.</summary>
+    internal static string CamelCased(string name)
+        => System.Text.RegularExpressions.Regex.Replace(name, "_([a-z])", m => m.Groups[1].Value.ToUpperInvariant());
 
     /// <summary>The parameters of a received <paramref name="message"/> as one JSON object.</summary>
     public static string ToJson(OnboardApiMessage message, object?[] arguments)

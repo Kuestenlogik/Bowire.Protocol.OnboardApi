@@ -86,4 +86,83 @@ public sealed class CodecTests
         Assert.Equal("Yaw", rotation.GetProperty("AxisId").GetString());
         Assert.Equal(10.5, rotation.GetProperty("Angle")[0].GetDouble());
     }
+    private static OnboardApiMessage Odd()
+    {
+        var send = typeof(OddSender).GetMethod(nameof(OddSender.ReportOdd))!;
+        return new OnboardApiMessage("ReportOdd", OnboardApiDirection.ToClient, send.GetParameters(), false, send, null);
+    }
+
+    /// <summary>#10: the workbench form's spelling of a name with underscores is taken, at every depth.</summary>
+    [Fact]
+    public void ToArguments_TheFormsSpellingOfNamesWithUnderscores_IsTaken()
+    {
+        var args = OnboardApiMessageCodec.ToArguments(Odd(), """{ "OddValue": { "KeyAxis": 3, "Items": [ { "Key_axis": 4 }, { "KeyAxis": 5 } ] }, "PlainCount": 2 }""");
+
+        var odd = Assert.IsType<OddType>(args[0]);
+        Assert.Equal(3, odd.Key_axis);
+        Assert.Equivalent(new[] { new OddItem { Key_axis = 4 }, new OddItem { Key_axis = 5 } }, odd.Items);
+        Assert.Equal(2, args[1]);
+    }
+
+    [Fact]
+    public void ToArguments_TheRuntimesOwnSpelling_StillWorks()
+    {
+        var args = OnboardApiMessageCodec.ToArguments(Odd(), """{ "Odd_value": { "Key_axis": 3 }, "Plain_count": 2 }""");
+
+        Assert.Equivalent(new OddType { Key_axis = 3 }, args[0]);
+        Assert.Equal(2, args[1]);
+    }
+
+    [Theory]
+    [InlineData("Key_axis", "KeyAxis")]
+    [InlineData("Plain", "Plain")]
+    [InlineData("a_b_c", "aBC")]
+    [InlineData("Upper_Case", "Upper_Case")]
+    public void CamelCased_IsTheFormsSpelling(string name, string spelled)
+        => Assert.Equal(spelled, OnboardApiMessageCodec.CamelCased(name));
+
+    /// <summary>#10: an explicit null is refused by name, so a channel answers sendRejected.</summary>
+    [Fact]
+    public void ToArguments_AnExplicitNull_IsRefusedNamingTheParameter()
+    {
+        var refused = Assert.Throws<ArgumentException>(() => OnboardApiMessageCodec.ToArguments(Odd(), """{ "Odd_value": null }"""));
+
+        Assert.Contains("Odd_value", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("null", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#10: what a runtime property setter throws is bad input for that parameter.</summary>
+    [Fact]
+    public void ToArguments_ASetterThatThrows_IsAnArgumentExceptionNamingTheParameter()
+    {
+        var refused = Assert.Throws<ArgumentException>(() => OnboardApiMessageCodec.ToArguments(Odd(), """{ "Odd_value": { "Guarded": -1 } }"""));
+
+        Assert.Contains("Odd_value", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("negative", refused.Message, StringComparison.Ordinal);
+    }
+
+    internal static class OddSender
+    {
+        public static void ReportOdd(OddType Odd_value, int Plain_count) { _ = (Odd_value, Plain_count); }
+    }
+
+    internal sealed class OddType
+    {
+        private int _guarded;
+
+        public int Key_axis { get; set; }
+
+        public List<OddItem> Items { get; set; } = [];
+
+        public int Guarded
+        {
+            get => _guarded;
+            set => _guarded = value >= 0 ? value : throw new InvalidOperationException("Guarded cannot be negative.");
+        }
+    }
+
+    internal sealed class OddItem
+    {
+        public int Key_axis { get; set; }
+    }
 }

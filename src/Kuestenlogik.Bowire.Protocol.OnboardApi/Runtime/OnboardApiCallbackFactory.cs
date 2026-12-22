@@ -46,9 +46,43 @@ internal static class OnboardApiCallbackFactory
         return instance;
     }
 
+    /// <summary>
+    /// #10: a callback class the factory cannot subclass faithfully is refused by name, rather
+    /// than emitted wrong or left to fail as a type load: a message with a <c>ref</c>, <c>out</c>
+    /// or pointer parameter (the sink only sees copies), two messages of one name (they would
+    /// collapse to one catalogue entry), or a public abstract member that is no message (nothing
+    /// could implement it). Only the public API is read, as everywhere in the plugin.
+    /// </summary>
+    internal static void EnsureSupported(Type callbackBase)
+    {
+        ArgumentNullException.ThrowIfNull(callbackBase);
+        var messages = OnboardApiCatalogue.CallbackMethods(callbackBase).ToList();
+        foreach (var method in messages)
+        {
+            if (method.GetParameters().FirstOrDefault(p => p.ParameterType.IsByRef || p.ParameterType.IsPointer) is { } parameter)
+            {
+                throw new NotSupportedException(
+                    $"{callbackBase.Name}.{method.Name} takes '{parameter.Name}' by reference or as a pointer, which Bowire cannot receive.");
+            }
+        }
+        if (messages.GroupBy(m => m.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1) is { } overloads)
+        {
+            throw new NotSupportedException(
+                $"{callbackBase.Name} declares {overloads.Count()} overloads of {overloads.Key}, which Bowire cannot tell apart.");
+        }
+        var abstractOther = callbackBase.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .FirstOrDefault(m => m.IsAbstract && !messages.Contains(m));
+        if (abstractOther is not null)
+        {
+            throw new NotSupportedException(
+                $"{callbackBase.Name}.{abstractOther.Name} is abstract but no message, so Bowire cannot implement it.");
+        }
+    }
+
     // Called under the module lock.
     private static Type Emit(Type callbackBase)
     {
+        EnsureSupported(callbackBase);
         // Numbered: two loaded copies of a runtime have callback classes of the same name.
         var builder = s_module.DefineType(
             $"Bowire.{callbackBase.Name}Callbacks{++s_emitted}",
