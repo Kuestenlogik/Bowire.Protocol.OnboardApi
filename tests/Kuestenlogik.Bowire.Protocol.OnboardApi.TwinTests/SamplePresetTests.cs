@@ -33,7 +33,7 @@ public sealed class SamplePresetTests
     {
         var groups = Drone().Elements.GroupBy(e => e.Group).ToDictionary(g => g.Key ?? "", g => g.Select(e => e.Id).ToList());
 
-        Assert.Equal(["Flight", "Gimbal and zoom", "Instruments", "Map"], groups.Keys);
+        Assert.Equal(["Flight", "Gimbal and zoom", "Instruments", "Map", "Video"], groups.Keys);
         Assert.Equal(["left", "right"], groups["Flight"]);
         Assert.Equal(["altitude", "attitude", "climb", "course", "speed"], groups["Instruments"].Order(StringComparer.Ordinal));
         Assert.Equal(["map"], groups["Map"]);
@@ -54,4 +54,40 @@ public sealed class SamplePresetTests
     [Fact]
     public void Sample_DronePreset_PlacesEveryElementOnce()
         => Assert.All(Drone().Elements.GroupBy(e => (e.Group, e.Row, e.Column)), place => Assert.Single(place));
+    /// <summary>
+    /// #32: the drone's camera on the deck (Bowire 2.19's video element): its addresses per channel from
+    /// VideoManager's settings, the active channel from its status, and one button per channel.
+    /// </summary>
+    [Fact]
+    public void Sample_DronePreset_ShowsTheCameraAndSwitchesItsChannel()
+    {
+        var drone = Drone();
+
+        var video = Assert.Single(drone.Elements, e => e.Kind == "kuestenlogik.video");
+        var feeds = drone.Feeds!.Where(f => f.Element == video.Id).ToDictionary(f => f.Value!);
+        Assert.Equal(["whep", "hls", "channel"], feeds.Keys);
+        Assert.Equal(("VideoManager", "ReportVideoSettings", "Settings.AdditionalInfo[Name=WhepUri.{channel}].StrValue"),
+            (feeds["whep"].Service, feeds["whep"].Method, feeds["whep"].ValuePath));
+        Assert.Equal("Settings.AdditionalInfo[Name=HlsUri.{channel}].StrValue", feeds["hls"].ValuePath);
+        Assert.Equal(("VideoManager", "ReportVideoStatus", "Status.VideoChannel.VideoChannelName"),
+            (feeds["channel"].Service, feeds["channel"].Method, feeds["channel"].ValuePath));
+
+        var channel = Assert.Single(drone.Bindings, b => b.Input == video.Id);
+        Assert.Equal(("VideoManager", "ConfigVideoChannel", "VideoChannelName"), (channel.Service, channel.Method, channel.ValuePath));
+        Assert.Equal(["Daylight", "Infrared"], channel.Choices!);
+        Assert.Equal((0, 1, 0, false), (channel.Min, channel.Max, channel.Neutral, channel.DeadMan));
+    }
+
+    [Fact]
+    public void Sample_TheTwinConnection_OpensAVideoManagerClient()
+    {
+        var sample = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.twin.json")
+            .Build();
+
+        var options = OnboardApiOptions.Bind(sample.GetSection(OnboardApiOptions.SectionName));
+
+        Assert.Contains(options.Connections.Single().Endpoints, e => e.Interface == "VideoManager" && e.Role == OnboardApiRole.Client);
+    }
 }
