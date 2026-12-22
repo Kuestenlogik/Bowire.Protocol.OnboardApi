@@ -53,4 +53,47 @@ public sealed class CallbackFactoryTests
         type.DefineDefaultConstructor(MethodAttributes.Public);
         return type.CreateType();
     }
+    /// <summary>#10: what the factory cannot subclass faithfully is refused, naming the class and member.</summary>
+    [Theory]
+    [InlineData(typeof(ByReference), "ReportAxis", "'value' by reference")]
+    [InlineData(typeof(Overloaded), "ReportAxis", "2 overloads")]
+    [InlineData(typeof(AbstractHelper), "Helper", "abstract but no message")]
+    public void Create_ACallbackClassItCannotSubclass_IsRefusedByName(Type callbackClass, string member, string why)
+    {
+        var refused = Assert.Throws<NotSupportedException>(() => OnboardApiCallbackFactory.Create(callbackClass, (_, _) => { }));
+
+        Assert.Contains(callbackClass.Name, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(member, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(why, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EnsureSupported_AnOrdinaryCallbackClass_Passes()
+        => OnboardApiCallbackFactory.EnsureSupported(typeof(Ordinary));
+
+    internal abstract class ByReference
+    {
+        public virtual void ReportAxis(ref int value) { }
+    }
+
+    internal abstract class Overloaded
+    {
+        public virtual void ReportAxis(int value) { }
+
+        public virtual void ReportAxis(int value, double extra) { }
+    }
+
+    internal abstract class AbstractHelper
+    {
+        public virtual void ReportAxis(int value) { }
+
+        public abstract void Helper();
+    }
+
+    internal abstract class Ordinary
+    {
+        public virtual void ReportAxis(int value) { }
+
+        public virtual void Dispose() { }
+    }
 }

@@ -175,6 +175,61 @@ public sealed class EndpointTests : IAsyncDisposable
         Assert.Same(Endpoint(lab, OnboardApiRole.Client), Endpoint(lab, OnboardApiRole.Client));
     }
 
+    /// <summary>#10: a subscription on a disposed endpoint fails at once instead of waiting to be cancelled.</summary>
+    [Fact]
+    public async Task Subscribe_AfterDispose_FailsAtOnce()
+    {
+        var client = Endpoint(Lab(), OnboardApiRole.Client);
+        await client.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        {
+            await foreach (var _ in client.Subscribe("ReportAxis", Ct)) { }
+        }).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+    }
+
+    /// <summary>#10: a send on a disposed endpoint is refused, not handed to a disposed handle.</summary>
+    [Fact]
+    public async Task Send_AfterDispose_IsRefused()
+    {
+        var service = Endpoint(Lab(), OnboardApiRole.Service);
+        await service.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => service.SendAsync("ReportAxis", Axis(0, 0.1)));
+    }
+
+    /// <summary>#10: sends racing the disposal either go out whole or are refused; nothing else escapes.</summary>
+    [Fact]
+    public async Task Send_RacingDispose_GoesOutOrIsRefused()
+    {
+        var service = Endpoint(Lab(), OnboardApiRole.Service);
+        using var start = new Barrier(5);
+
+        var senders = Enumerable.Range(0, 4).Select(i => Task.Run(async () =>
+        {
+            start.SignalAndWait(Ct);
+            for (var n = 0; n < 50; n++)
+            {
+                try { await service.SendAsync("ReportAxis", Axis(i, 0.1)); }
+                catch (ObjectDisposedException) { return; }
+            }
+        }, Ct)).ToList();
+        start.SignalAndWait(Ct);
+        await service.DisposeAsync();
+
+        await Task.WhenAll(senders).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+    }
+
+    /// <summary>#10: after the endpoints are disposed, none is handed out.</summary>
+    [Fact]
+    public async Task Get_AfterDispose_IsRefused()
+    {
+        var endpoints = new OnboardApiEndpoints(CatalogueTests.FakeCatalogue());
+        await endpoints.DisposeAsync();
+
+        Assert.Throws<ObjectDisposedException>(() => endpoints.Get(Lab(), Lab().Endpoints[0]));
+    }
+
     // A message the interface inherits (as MultiMount inherits
     // NotifyAxisRotations from KinematicChain) reaches the subscriber.
     [Fact]

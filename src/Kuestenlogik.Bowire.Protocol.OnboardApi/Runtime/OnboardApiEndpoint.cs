@@ -32,6 +32,8 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable, IDisposable
     private readonly ConcurrentDictionary<Guid, Subscriber> _subscribers = new();
     private readonly ConcurrentDictionary<string, OnboardApiMessage> _received;
     private readonly List<(string Message, int Count, TaskCompletionSource Reached)> _waits = [];
+    // #10: a send and the disposal never overlap, so the runtime never sends on a disposed handle.
+    private readonly Lock _gate = new();
     private long _dropped;
     private int _disposed;
 
@@ -90,16 +92,21 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable, IDisposable
     /// <summary>Sends <paramref name="message"/> with <paramref name="args"/> through the runtime.</summary>
     public Task SendAsync(string message, object?[] args)
     {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         var sendable = Sendable(message)
             ?? throw new InvalidOperationException($"{_interface.Name} as {Role} does not send '{message}'.");
-        Unwrap(() => sendable.Send!.Invoke(_sender, args));
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            Unwrap(() => sendable.Send!.Invoke(_sender, args));
+        }
         return Task.CompletedTask;
     }
 
     /// <summary>The frames of <paramref name="message"/> as they arrive, as JSON.</summary>
     public async IAsyncEnumerable<string> Subscribe(string message, [EnumeratorCancellation] CancellationToken ct)
     {
+        // #10: a subscription on a disposed endpoint fails at once instead of waiting to be cancelled.
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!_received.ContainsKey(message))
             throw new InvalidOperationException($"{_interface.Name} as {Role} does not receive '{message}'.");
         var id = Guid.NewGuid();
@@ -109,6 +116,8 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable, IDisposable
             SingleReader = true,
         }, _ => Interlocked.Increment(ref _dropped));
         _subscribers[id] = new Subscriber(message, frames);
+        // Disposed between the check and the registration: Dispose may have missed this subscriber.
+        if (Volatile.Read(ref _disposed) != 0) frames.Writer.TryComplete();
         SignalWaits(message);
         try
         {
@@ -177,12 +186,15 @@ internal sealed class OnboardApiEndpoint : IAsyncDisposable, IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (var subscriber in _subscribers.Values) subscriber.Frames.Writer.TryComplete();
-        // The runtime's clients and services are IDisposable; the callbacks
-        // stay referenced until here, after the runtime has let them go.
-        (_handle as IDisposable)?.Dispose();
-        GC.KeepAlive(_callbacks);
+        lock (_gate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            foreach (var subscriber in _subscribers.Values) subscriber.Frames.Writer.TryComplete();
+            // The runtime's clients and services are IDisposable; the callbacks
+            // stay referenced until here, after the runtime has let them go.
+            (_handle as IDisposable)?.Dispose();
+            GC.KeepAlive(_callbacks);
+        }
     }
 
     /// <inheritdoc />
