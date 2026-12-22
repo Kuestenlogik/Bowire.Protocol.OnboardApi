@@ -54,4 +54,23 @@ public sealed class SamplePresetTests
     [Fact]
     public void Sample_DronePreset_PlacesEveryElementOnce()
         => Assert.All(Drone().Elements.GroupBy(e => (e.Group, e.Row, e.Column)), place => Assert.Single(place));
+    /// <summary>
+    /// #19: the twin's positions carry their time as Unix seconds and nanoseconds in an optional, so a stale
+    /// position is left out when a stream starts, and the derived climb, course and speed use the sending time.
+    /// </summary>
+    [Fact]
+    public void Sample_Positions_StartFreshAndCarryTheirTime()
+    {
+        var sample = new ConfigurationBuilder()
+            .SetBasePath(AppContext.BaseDirectory)
+            .AddJsonFile("appsettings.twin.json")
+            .Build();
+
+        var options = OnboardApiOptions.Bind(sample.GetSection(OnboardApiOptions.SectionName));
+        var frame = options.Connections.Single().Endpoints.Single(e => e.Interface == "CoordinateFrame");
+
+        Assert.Equal(new OnboardApiFreshStream("ReportPositions", "PositionList[0].Timestamp[0]", 1000), frame.FreshStream("ReportPositions"));
+        Assert.All(Drone().Feeds!.Where(f => f.Method == "ReportPositions"),
+            f => Assert.Equal("PositionList[0].Timestamp[0]", f.TimePath));
+    }
 }

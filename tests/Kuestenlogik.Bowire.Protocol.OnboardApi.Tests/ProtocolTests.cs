@@ -31,7 +31,8 @@ public sealed class ProtocolTests : IAsyncDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private BowireOnboardApiProtocol Plugin(bool allowSend = true, string? runtimePath = null)
+    private BowireOnboardApiProtocol Plugin(bool allowSend = true, string? runtimePath = null,
+        Dictionary<string, string?>? extra = null, TimeProvider? time = null)
     {
         var values = new Dictionary<string, string?>
         {
@@ -47,10 +48,12 @@ public sealed class ProtocolTests : IAsyncDisposable
             values[$"Bowire:Plugins:OnboardApi:Connections:0:Endpoints:{i}:InstanceName"] = _name;
             values[$"Bowire:Plugins:OnboardApi:Connections:0:Endpoints:{i}:Role"] = endpoints[i].Role;
         }
-        var services = new ServiceCollection()
+        foreach (var (key, value) in extra ?? []) values[key] = value;
+        var collection = new ServiceCollection()
             .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(values).Build())
-            .AddLogging(b => b.AddProvider(_log))
-            .BuildServiceProvider();
+            .AddLogging(b => b.AddProvider(_log));
+        if (time is not null) collection.AddSingleton(time);
+        var services = collection.BuildServiceProvider();
         var plugin = new BowireOnboardApiProtocol();
         plugin.Initialize(services);
         _plugins.Add(plugin);
@@ -266,6 +269,38 @@ public sealed class ProtocolTests : IAsyncDisposable
         {
             Directory.Delete(empty, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// #19: a fresh stream leaves out samples taken before the subscription until the first
+    /// current one. The fake's ReportAxis has no timestamp, so its Value stands in for seconds
+    /// since the epoch here; the subscription opens at 100 s.
+    /// </summary>
+    [Fact]
+    public async Task InvokeStream_AFreshStream_StartsWithTheFirstCurrentSample()
+    {
+        const string E = "Bowire:Plugins:OnboardApi:Connections:0:Endpoints:0:FreshStreams:0";
+        var plugin = Plugin(extra: new()
+        {
+            [$"{E}:Message"] = "ReportAxis",
+            [$"{E}:TimestampPath"] = "Axis.Value",
+            [$"{E}:ToleranceMs"] = "1000",
+        }, time: new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch.AddSeconds(100)));
+        await using var frames = await Stream(plugin, "FakeStick", "ReportAxis");
+
+        foreach (var (index, value) in new[] { (0, 50.0), (1, 98.5), (2, 99.5), (3, 10.0) })
+        {
+            await plugin.InvokeAsync(Url, "FakeStick (service)", "ReportAxis",
+                [string.Create(System.Globalization.CultureInfo.InvariantCulture, $$"""{ "Axis": { "KeyAxisIndex": {{index}}, "Value": {{value}} } }""")],
+                false, null, Ct);
+        }
+
+        // 50 and 98.5 were taken before the subscription (less the second of tolerance); 99.5 is current,
+        // and from then on everything passes, also the older 10.
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(2, Json(frames.Current).GetProperty("Axis").GetProperty("KeyAxisIndex").GetInt32());
+        Assert.True(await frames.MoveNextAsync());
+        Assert.Equal(3, Json(frames.Current).GetProperty("Axis").GetProperty("KeyAxisIndex").GetInt32());
     }
 
     // Review Focus 1: a broken runtime path leaves the plugin quiet and explained.

@@ -137,8 +137,12 @@ public sealed partial class BowireOnboardApiProtocol : IBowireProtocol, IBowireS
     {
         var (connection, config) = Resolve(serverUrl, service);
         var message = ((IBowireProtocol)this).ResolveMethodName(service, method);
+        // #19: a stream configured as fresh starts with a current sample, not a replayed old one.
+        var fresh = config.FreshStream(message) is { } setting ? new OnboardApiFreshness(setting, _time.GetUtcNow()) : null;
         await foreach (var frame in _endpoints!.Get(connection, config).Subscribe(message, ct).ConfigureAwait(false))
-            yield return frame;
+        {
+            if (fresh is null || fresh.Passes(frame)) yield return frame;
+        }
     }
 
     /// <inheritdoc />
