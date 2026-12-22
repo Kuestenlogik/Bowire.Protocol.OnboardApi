@@ -40,7 +40,15 @@ internal sealed class Twin : IAsyncDisposable
     public int FramesWithoutReports { get; }
 
     /// <summary>The plugin on the configured runtime, or a skip naming what is missing.</summary>
-    public static async Task<Twin> OpenAsync(bool needsTwin = true)
+    /// <param name="needsTwin">Whether the test needs the twin running, not only the runtime.</param>
+    /// <param name="flies">
+    /// Whether the test acts as the drone's pilot: only then do the endpoints Bowire serves (the
+    /// HidJoystick) keep the instance names the twin listens to. The runtime refuses a second
+    /// service of one name in a process ("Created HidJoystick twice?", #27, #18), so every other
+    /// test serves under a name of its own and runs in parallel with the pilots, which take
+    /// turns in <see cref="TheDrone"/>.
+    /// </param>
+    public static async Task<Twin> OpenAsync(bool needsTwin = true, bool flies = false)
     {
         var runtime = Environment.GetEnvironmentVariable("BOWIRE_ONBOARDAPI_RUNTIME");
         var twinRunning = Environment.GetEnvironmentVariable("BOWIRE_ONBOARDAPI_TWIN") == "1";
@@ -49,11 +57,20 @@ internal sealed class Twin : IAsyncDisposable
         if (needsTwin && !twinRunning) missing.Add("BOWIRE_ONBOARDAPI_TWIN=1 (with the digital twin running)");
         if (missing.Count > 0) Assert.Skip("Twin tests are opt-in; set " + string.Join(" and ", missing) + ".");
 
-        var configuration = new ConfigurationBuilder()
+        var sample = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.twin.json")
             .AddJsonFile("twinsettings.json")
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Bowire:Plugins:OnboardApi:RuntimePath"] = runtime })
+            .Build();
+        var overrides = new Dictionary<string, string?> { ["Bowire:Plugins:OnboardApi:RuntimePath"] = runtime };
+        if (!flies)
+        {
+            foreach (var (key, name) in ServedInstanceNames(sample))
+                overrides[key] = OwnInstanceName(name);
+        }
+        var configuration = new ConfigurationBuilder()
+            .AddConfiguration(sample)
+            .AddInMemoryCollection(overrides)
             .Build();
         var twin = new Twin(
             TimeSpan.FromSeconds(configuration.GetValue<int>("TwinTests:DeadlineSeconds")),
@@ -71,6 +88,23 @@ internal sealed class Twin : IAsyncDisposable
             throw;
         }
     }
+
+    /// <summary>The configuration keys and values of the instance names of the endpoints Bowire serves.</summary>
+    internal static IEnumerable<(string Key, string Name)> ServedInstanceNames(IConfiguration configuration)
+    {
+        foreach (var connection in configuration.GetSection("Bowire:Plugins:OnboardApi:Connections").GetChildren())
+        {
+            foreach (var endpoint in connection.GetSection("Endpoints").GetChildren())
+            {
+                var name = endpoint["InstanceName"];
+                if (string.Equals(endpoint["Role"], "Service", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(name))
+                    yield return (endpoint.GetSection("InstanceName").Path, name);
+            }
+        }
+    }
+
+    /// <summary>An instance name no other test in the process uses.</summary>
+    internal static string OwnInstanceName(string name) => name + "-test-" + Guid.NewGuid().ToString("N")[..8];
 
     public OnboardApiEndpoint Endpoint(string service) => Plugin.EndpointFor(Url, service)
         ?? throw new InvalidOperationException($"appsettings.twin.json has no endpoint '{service}'.");

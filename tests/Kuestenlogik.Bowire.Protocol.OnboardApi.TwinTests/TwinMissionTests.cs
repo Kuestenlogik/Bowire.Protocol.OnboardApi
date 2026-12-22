@@ -32,7 +32,7 @@ public sealed class TwinMissionTests
     [Fact]
     public async Task Sample_DronePreset_HandsTheMapsRouteToTheTwinAsAMission()
     {
-        await using var twin = await Twin.OpenAsync(needsTwin: false);
+        await using var twin = await Twin.OpenAsync(needsTwin: false, flies: true);
 
         var mission = MissionOf(twin);
 
@@ -54,7 +54,7 @@ public sealed class TwinMissionTests
     [Fact]
     public async Task Twin_FliesTheMapsRouteAsAMission_AndAbortsOne()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         var mission = MissionOf(twin);
         var deadline = TimeSpan.FromSeconds(twin.Settings.GetValue<int>("MissionDeadlineSeconds"));
         var leg = twin.Settings.GetValue<double>("MissionLegMetres");
