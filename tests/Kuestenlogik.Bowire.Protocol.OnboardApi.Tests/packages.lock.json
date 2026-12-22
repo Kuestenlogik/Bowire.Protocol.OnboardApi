@@ -258,7 +258,7 @@
       "kuestenlogik.bowire.protocol.onboardapi": {
         "type": "Project",
         "dependencies": {
-          "Kuestenlogik.Bowire": "[2.17.0, )"
+          "Kuestenlogik.Bowire": "[2.18.0, )"
         }
       },
       "onboardapidotnet": {
@@ -266,9 +266,9 @@
       },
       "Kuestenlogik.Bowire": {
         "type": "CentralTransitive",
-        "requested": "[2.17.0, )",
-        "resolved": "2.17.0",
-        "contentHash": "f5t0oBLE4b758KOsm+PEmvncWy5wDXAtTkVigQXAd7yV8AZWBQ1lNGXJiP+pzRNSVDyqAIS+2ftejGJ/AG/upw==",
+        "requested": "[2.18.0, )",
+        "resolved": "2.18.0",
+        "contentHash": "TTd/dd62iL++m65NnvxdYbmiJDmYScygHBrt5PqJfkO8eNKHaqkwnCAOSx1MY6TsVk4WuzkOGAu7r05SHbDUIg==",
         "dependencies": {
           "Google.Api.CommonProtos": "2.17.0",
           "Grpc.AspNetCore": "2.85.0",

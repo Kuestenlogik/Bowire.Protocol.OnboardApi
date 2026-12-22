@@ -86,6 +86,8 @@ internal static class OnboardApiRuntimeLoader
 
         return s_loaded.GetOrAdd(lib, _ => new Lazy<OnboardApiRuntime>(() =>
         {
+            // Before any native of the runtime loads: CycloneDDS reads its configuration once.
+            CycloneDdsLog.RouteToStandardError();
             var context = new OnboardApiLoadContext(natives);
             return new OnboardApiRuntime(context.LoadFromAssemblyPath(lib), folder);
         })).Value;
