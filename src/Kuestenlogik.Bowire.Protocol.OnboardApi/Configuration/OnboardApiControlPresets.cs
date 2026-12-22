@@ -245,6 +245,8 @@ internal static class OnboardApiControlPresets
             Optional(f["Unit"]), Optional(f["Match"]))
         {
             Value = value, Derive = derive, LongitudePath = longitudePath,
+            // #19: derivations run over the time the target took the sample (Bowire #1200), and an older one is skipped.
+            TimePath = Optional(f["TimePath"]),
         };
     }
 
