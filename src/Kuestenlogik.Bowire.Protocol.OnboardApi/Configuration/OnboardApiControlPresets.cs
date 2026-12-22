@@ -79,11 +79,28 @@ internal static class OnboardApiControlPresets
                 + $"{string.Join(", ", BowireControlElementKinds.All)} nor an extension's kind (a name with a dot).");
             return null;
         }
+        if (!Place(e, "Row", problems, out var row) || !Place(e, "Column", problems, out var column)) return null;
         return new BowireControlElement(id, kind, e["Label"] ?? id, e["Orientation"], Flag(e["Centered"]), Flag(e["Springs"]))
         {
+            Group = Optional(e["Group"]),
+            Row = row,
+            Column = column,
             Mission = Mission(e.GetSection("Mission"), id, problems, offers),
             Guidance = Guidance(e.GetSection("Guidance"), problems),
         };
+    }
+
+    /// <summary>
+    /// #21: the element's row in its group, or its place in that row (Bowire #1203, #1204), from 1;
+    /// absent is 0, which keeps list order.
+    /// </summary>
+    private static bool Place(IConfigurationSection e, string key, List<string> problems, out int value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(e[key])) return true;
+        if (int.TryParse(e[key], NumberStyles.Integer, CultureInfo.InvariantCulture, out value) && value >= 0) return true;
+        problems.Add($"A control preset entry is left out: {e.Path}:{key} must be a whole number from 1, not '{e[key]}'.");
+        return false;
     }
 
     /// <summary>
@@ -196,9 +213,23 @@ internal static class OnboardApiControlPresets
         {
             return null;
         }
+        var choices = Texts(b.GetSection("Choices"));
+        if (choices.Count > 0 && !(Index(min) && Index(max) && Index(neutral)))
+        {
+            problems.Add($"A control preset entry is left out: {b.Path} has {choices.Count} choices, so Min, Max and Neutral "
+                + $"are whole indices from 0 to {choices.Count - 1}, not {Show(min)}, {Show(max)} and {Show(neutral)}.");
+            return null;
+        }
         return new BowireControlBinding(id, input, service, method, template, valuePath, min, max, neutral,
-            Flag(b["DeadMan"]), string.IsNullOrEmpty(b["TargetKeyPath"]) ? null : b["TargetKeyPath"]);
+            Flag(b["DeadMan"]), string.IsNullOrEmpty(b["TargetKeyPath"]) ? null : b["TargetKeyPath"])
+        {
+            Choices = choices.Count > 0 ? choices : null,
+        };
+
+        bool Index(double value) => value >= 0 && value < choices.Count && value == Math.Floor(value);
     }
+
+    private static string Show(double value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static BowireControlFeed? Feed(IConfigurationSection f, IReadOnlyList<BowireControlElement> elements, List<string> problems)
     {

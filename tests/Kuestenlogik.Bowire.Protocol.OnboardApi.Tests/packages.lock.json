@@ -39,8 +39,8 @@
       },
       "Google.Protobuf": {
         "type": "Transitive",
-        "resolved": "3.36.2",
-        "contentHash": "Ci1q1iJg74qAE5riTA2FbMS0wPbpruPQI/JQ9DrAsRo2VsSxgt1e/pmxGxgrci+pXJEgrSYg2vPl8rrStZkclQ=="
+        "resolved": "3.37.1",
+        "contentHash": "VqdUbXoLypd3ujQCN4Z06LOlBDMUQT76pLHUhyZDBUdhFRbKUiNljmHyWWUx9MYCLAeenTVoe+mP2jaqnaUsbQ=="
       },
       "Grpc.AspNetCore": {
         "type": "Transitive",
@@ -258,7 +258,7 @@
       "kuestenlogik.bowire.protocol.onboardapi": {
         "type": "Project",
         "dependencies": {
-          "Kuestenlogik.Bowire": "[2.18.0, )"
+          "Kuestenlogik.Bowire": "[2.19.0, )"
         }
       },
       "onboardapidotnet": {
@@ -266,11 +266,12 @@
       },
       "Kuestenlogik.Bowire": {
         "type": "CentralTransitive",
-        "requested": "[2.18.0, )",
-        "resolved": "2.18.0",
-        "contentHash": "TTd/dd62iL++m65NnvxdYbmiJDmYScygHBrt5PqJfkO8eNKHaqkwnCAOSx1MY6TsVk4WuzkOGAu7r05SHbDUIg==",
+        "requested": "[2.19.0, )",
+        "resolved": "2.19.0",
+        "contentHash": "Lxv6XDjMvvP8iUigV3LSO+sWtE3IZ4xJGeAkvhwUO9HhHd0ssFqxB4DKs0UPBzsLTGzw1sFP3M8CluBrAiGgzQ==",
         "dependencies": {
           "Google.Api.CommonProtos": "2.17.0",
+          "Google.Protobuf": "3.37.1",
           "Grpc.AspNetCore": "2.85.0",
           "Grpc.StatusProto": "2.85.0",
           "Microsoft.AspNetCore.Grpc.JsonTranscoding": "10.0.16"
