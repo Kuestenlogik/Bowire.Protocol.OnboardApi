@@ -355,6 +355,19 @@ public sealed class ControlPresetTests : IAsyncDisposable
         Assert.Contains("'horizon'", plugin.Description, StringComparison.Ordinal);
     }
 
+    /// <summary>#19: a feed's TimePath, so derivations run over the time the target took the sample.</summary>
+    [Fact]
+    public void ControlPresets_AFeedsTimePath_IsRead()
+    {
+        var config = Stick();
+        config[$"{P}:Feeds:0:TimePath"] = "Level.Stamp";
+
+        var plugin = Plugin(config);
+
+        var feed = Assert.Single(Assert.Single(((IBowireControlPresets)plugin).GetControlPresets()).Feeds!);
+        Assert.Equal("Level.Stamp", feed.TimePath);
+    }
+
     /// <summary>#21: an element's group and its row and column there (Bowire #1203, #1204).</summary>
     [Fact]
     public void ControlPresets_AnElementsGroupRowAndColumn_AreRead()
