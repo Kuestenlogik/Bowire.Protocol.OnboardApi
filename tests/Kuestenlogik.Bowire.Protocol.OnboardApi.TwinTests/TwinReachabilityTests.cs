@@ -6,6 +6,7 @@ using Kuestenlogik.Bowire.Models;
 namespace Kuestenlogik.Bowire.Protocol.OnboardApi.TwinTests;
 
 /// <summary>Bowire#1215 on the real runtime: DDS discovery sees the running twin.</summary>
+[Collection(TheDrone.Name)]
 public sealed class TwinReachabilityTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -13,7 +14,7 @@ public sealed class TwinReachabilityTests
     [Fact]
     public async Task Reachability_TheTwinRuns_ItsInterfacesAreThere()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         string[] services = ["HidJoystick", "Camera"];
 
         // The watch looks at the sample's interval and reports changes: wait for the twin to be seen.
