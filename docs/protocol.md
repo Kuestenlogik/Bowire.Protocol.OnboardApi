@@ -141,6 +141,8 @@ The catalogue and loopback tests need only the runtime. The flight tests wait on
 - the zoom test sets `ZoomLevel` and waits for `ReportCameraStatus` with that `ZoomState.Level`;
 - the gimbal test turns the yaw by 10° and waits for `ReportAxisRotations`.
 
+The runtime refuses a second service of one instance name in a process ("Created HidJoystick twice?"). So only the tests that act as the drone's pilot (flight, mission and reachability, the collection "The twin's drone") serve under the names the twin listens to, one after the other; every other test serves under a name of its own (`HidJoystick-test-<suffix>`) and runs in parallel with them.
+
 The twin's README documents what the twin receives, not what it reports. A test that sees no report fails naming the stream it waited on.
 
 ### Open points

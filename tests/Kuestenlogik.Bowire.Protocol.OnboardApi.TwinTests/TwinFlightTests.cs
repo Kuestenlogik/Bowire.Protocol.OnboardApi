@@ -161,7 +161,7 @@ public sealed class TwinFlightTests
     [Fact]
     public async Task Stick_ReportAxis_MovesTheDrone()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         await using var frames = await twin.SubscribeAsync(Positions, "ReportPositions", Ct);
         try
         {
@@ -179,7 +179,7 @@ public sealed class TwinFlightTests
     [Fact]
     public async Task Stick_NoFurtherReports_HoldOrFallBackIsRecorded()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         await using var frames = await twin.SubscribeAsync(Positions, "ReportPositions", Ct);
         var still = twin.Settings.GetValue<double>("StillMovement");
         var quiet = TimeSpan.FromSeconds(twin.Settings.GetValue<double>("QuietSeconds"));
@@ -238,7 +238,7 @@ public sealed class TwinFlightTests
     [Fact]
     public async Task Camera_ConfigZoomLevel_IsReported()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         await using var frames = await twin.SubscribeAsync(Camera, "ReportCameraStatus", Ct);
         var target = twin.Settings.GetValue<double>("ZoomLevel");
         var seen = new List<string>();
@@ -272,7 +272,7 @@ public sealed class TwinFlightTests
     [Fact]
     public async Task MultiMount_NotifyAxisRotations_IsReportedBack()
     {
-        await using var twin = await Twin.OpenAsync();
+        await using var twin = await Twin.OpenAsync(flies: true);
         await using var frames = await twin.SubscribeAsync(Mount, "ReportAxisRotations", Ct);
         JsonNode Yaw(double angle) => new JsonArray(new JsonObject { ["AxisId"] = "Yaw", ["Angle"] = new JsonArray(angle) });
 
