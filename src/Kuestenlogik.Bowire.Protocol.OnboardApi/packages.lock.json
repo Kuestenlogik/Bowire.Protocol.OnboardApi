@@ -4,9 +4,9 @@
     "net10.0": {
       "Kuestenlogik.Bowire": {
         "type": "Direct",
-        "requested": "[2.19.0, )",
-        "resolved": "2.19.0",
-        "contentHash": "Lxv6XDjMvvP8iUigV3LSO+sWtE3IZ4xJGeAkvhwUO9HhHd0ssFqxB4DKs0UPBzsLTGzw1sFP3M8CluBrAiGgzQ==",
+        "requested": "[2.20.1, )",
+        "resolved": "2.20.1",
+        "contentHash": "NwJBPao74QNEIqJ7vYF+3ldAcDD+25E58UslYkciN21VgnvmAQRGgxcuMFDxR3VxHFl7KOpB0j5H2yTgXVmaTg==",
         "dependencies": {
           "Google.Api.CommonProtos": "2.17.0",
           "Google.Protobuf": "3.37.1",
